@@ -1,0 +1,25 @@
+{
+  "name": "@glitch-gaming-platform/cli-deploy",
+  "version": "0.1.0",
+  "description": "Command line deployment tool for Glitch game builds.",
+  "type": "module",
+  "bin": {
+    "glitch-deploy": "./bin/glitch-deploy.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "lint": "node --check bin/glitch-deploy.js && find src test -name '*.js' -print0 | xargs -0 -n1 node --check"
+  },
+  "engines": {
+    "node": ">=18.18"
+  },
+  "dependencies": {
+    "archiver": "^7.0.1"
+  },
+  "devDependencies": {}
+}
