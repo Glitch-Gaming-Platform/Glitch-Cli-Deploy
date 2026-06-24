@@ -4,7 +4,8 @@
   "description": "Command line deployment tool for Glitch game builds.",
   "type": "module",
   "bin": {
-    "glitch-deploy": "./bin/glitch-deploy.js"
+    "glitch-deploy": "./bin/glitch-deploy.js",
+    "glitch-deploy-basic": "./bin/glitch-deploy-basic"
   },
   "files": [
     "bin",
@@ -13,7 +14,7 @@
   ],
   "scripts": {
     "test": "node --test",
-    "lint": "node --check bin/glitch-deploy.js && find src test -name '*.js' -print0 | xargs -0 -n1 node --check"
+    "lint": "node --check bin/glitch-deploy.js && sh -n bin/glitch-deploy-basic && find src test -name '*.js' -print0 | xargs -0 -n1 node --check"
   },
   "engines": {
     "node": ">=18.18"

@@ -1,10 +1,21 @@
 # Glitch CLI Deploy
 
-`glitch-deploy` uploads a game build directly to the Glitch Backend without going through the Glitch Frontend.
+This repository provides two ways to upload a game build directly to the Glitch Backend without going through the Glitch Frontend.
+
+- `glitch-deploy`: the full Node.js CLI.
+- `glitch-deploy-basic`: a POSIX shell script for developers who do not have Node installed.
 
 The CLI uses a **deploy-scoped title token** for title validation. Do not use user JWTs, cloud provider credentials, storage keys, or any backend-only secret with this tool. The title token is sent only as an `Authorization: Bearer ...` header to the Glitch API and is never printed by the CLI.
 
-## Install
+## Choose A CLI
+
+Use the Node CLI when Node 18+ is available. It has the best ergonomics and parallel multipart uploads.
+
+Use the basic shell CLI when the developer only has standard command-line tools. It runs under POSIX-compatible shells such as `sh`, `bash`, `zsh`, `dash`, `ash`, Git Bash, and WSL. It does not require Node, npm, cloud SDKs, or Glitch frontend access.
+
+Both commands talk to the same backend endpoints and use the same deploy title token.
+
+## Install The Node CLI
 
 From this repository:
 
@@ -18,6 +29,55 @@ After linking, the command is available as:
 ```bash
 glitch-deploy --help
 ```
+
+The npm package also exposes the basic command when Node is available:
+
+```bash
+glitch-deploy-basic --help
+```
+
+## Use Without Node
+
+For developers without Node, download or copy only this script:
+
+```text
+bin/glitch-deploy-basic
+```
+
+Make it executable:
+
+```bash
+chmod +x ./glitch-deploy-basic
+```
+
+Run a tool check:
+
+```bash
+./glitch-deploy-basic doctor
+```
+
+Required for real API calls:
+
+- `curl`
+- `sed`
+- `wc`
+- `tr`
+- `mktemp`
+
+Required for multipart S3 uploads:
+
+- `dd`
+- `awk`
+
+Required only when deploying a folder instead of a prebuilt `.zip`:
+
+- one of `zip`, `python3`, `7z`, `pwsh`, or `powershell`
+
+Recommended for robust JSON parsing and `--wait`:
+
+- `jq` or `python3`
+
+If none of the archive tools are available, zip the game build with whatever tool the operating system provides and pass that `.zip` file to `glitch-deploy-basic`.
 
 ## Create A Deploy Title Token
 
@@ -64,6 +124,18 @@ glitch-deploy deploy ./dist \
   --build-type production
 ```
 
+Without Node, the equivalent command is:
+
+```bash
+./glitch-deploy-basic deploy ./dist \
+  --title "$GLITCH_TITLE_ID" \
+  --token "$GLITCH_TITLE_TOKEN" \
+  --version 1.0.0 \
+  --entry index.html \
+  --type wasm \
+  --build-type production
+```
+
 The CLI will:
 
 1. Validate the title token against the selected title.
@@ -84,16 +156,28 @@ glitch-deploy deploy ./dist \
   --wait
 ```
 
+Basic shell equivalent:
+
+```bash
+./glitch-deploy-basic deploy ./dist \
+  --version 1.0.0 \
+  --entry index.html \
+  --type wasm \
+  --wait
+```
+
 Check token access:
 
 ```bash
 glitch-deploy validate-token
+./glitch-deploy-basic validate-token
 ```
 
 List recent deployments:
 
 ```bash
 glitch-deploy status
+./glitch-deploy-basic status
 ```
 
 ## Local Testing
@@ -130,6 +214,7 @@ Override the API URL directly when needed:
 
 ```bash
 glitch-deploy deploy ./dist --api-url "http://localhost:8000/api"
+./glitch-deploy-basic deploy ./dist --api-url "http://localhost:8000/api"
 ```
 
 ## Manifest
@@ -153,9 +238,12 @@ Then deploy with:
 
 ```bash
 glitch-deploy deploy ./dist --token "$GLITCH_TITLE_TOKEN"
+./glitch-deploy-basic deploy ./dist --token "$GLITCH_TITLE_TOKEN"
 ```
 
 CLI flags override manifest values. Environment variables override only values not supplied by flags or the manifest where applicable.
+
+Do not put `title_token` in the manifest. Both CLIs require tokens to come from `--token`, `GLITCH_TITLE_TOKEN`, or `GLITCH_API_TOKEN` so secrets do not land in source-controlled build files.
 
 ## Engine Examples
 
@@ -163,6 +251,11 @@ Unity WebGL:
 
 ```bash
 glitch-deploy deploy ./Builds/WebGL \
+  --version 1.0.0 \
+  --entry index.html \
+  --type wasm
+
+./glitch-deploy-basic deploy ./Builds/WebGL \
   --version 1.0.0 \
   --entry index.html \
   --type wasm
@@ -175,12 +268,22 @@ glitch-deploy deploy ./export/web \
   --version 1.0.0 \
   --entry index.html \
   --type wasm
+
+./glitch-deploy-basic deploy ./export/web \
+  --version 1.0.0 \
+  --entry index.html \
+  --type wasm
 ```
 
 GameMaker, RPG Maker, Construct, or custom HTML5:
 
 ```bash
 glitch-deploy deploy ./html5-build \
+  --version 1.0.0 \
+  --entry index.html \
+  --type iframe
+
+./glitch-deploy-basic deploy ./html5-build \
   --version 1.0.0 \
   --entry index.html \
   --type iframe
@@ -194,12 +297,24 @@ glitch-deploy deploy ./Packaged/Linux \
   --entry MyGame.sh \
   --type pixel_streaming \
   --ue-version 5.6
+
+./glitch-deploy-basic deploy ./Packaged/Linux \
+  --version 1.0.0 \
+  --entry MyGame.sh \
+  --type pixel_streaming \
+  --ue-version 5.6
 ```
 
 Unreal Pixel Streaming Windows package:
 
 ```bash
 glitch-deploy deploy ./Packaged/Windows \
+  --version 1.0.0 \
+  --entry MyGame.exe \
+  --type pixel_streaming \
+  --ue-version 5.6
+
+./glitch-deploy-basic deploy ./Packaged/Windows \
   --version 1.0.0 \
   --entry MyGame.exe \
   --type pixel_streaming \
@@ -215,12 +330,26 @@ glitch-deploy deploy ./server-build \
   --type node \
   --var dockerfile=Dockerfile \
   --var build_context=.
+
+./glitch-deploy-basic deploy ./server-build \
+  --version 1.0.0 \
+  --entry package.json \
+  --type node \
+  --var dockerfile=Dockerfile \
+  --var build_context=.
 ```
 
 Streamed native deployment:
 
 ```bash
 glitch-deploy deploy ./native-stream \
+  --version 1.0.0 \
+  --entry "vnc.html?autoconnect=1&resize=scale&quality=8&compression=1&shared=1" \
+  --type streamed_native \
+  --var dockerfile=docker/Dockerfile.glitch-web \
+  --var target_port=6080
+
+./glitch-deploy-basic deploy ./native-stream \
   --version 1.0.0 \
   --entry "vnc.html?autoconnect=1&resize=scale&quality=8&compression=1&shared=1" \
   --type streamed_native \
@@ -238,6 +367,8 @@ glitch-deploy deploy ./native-stream \
 - Do not include secrets in `glitch.deploy.json`; use environment variables or CI secrets.
 
 ## All Options
+
+Node CLI:
 
 ```text
 glitch-deploy deploy <folder-or-zip>
@@ -258,6 +389,26 @@ glitch-deploy deploy <folder-or-zip>
   --insecure
 ```
 
+Basic shell CLI:
+
+```text
+glitch-deploy-basic deploy <folder-or-zip>
+  --env production|local
+  --api-url <url>
+  --title <title-id>
+  --token <deploy-title-token>
+  --version <version>
+  --entry <relative-entry-path>
+  --type iframe|wasm|node|streamed_native|pixel_streaming
+  --build-type production|playtest|demo
+  --ue-version <version>
+  --var KEY=VALUE
+  --manifest <path>
+  --wait
+  --dry-run
+  --insecure
+```
+
 Supported environment variables:
 
 ```text
@@ -267,9 +418,14 @@ GLITCH_API_URL
 GLITCH_DEPLOY_ENV
 GLITCH_DEPLOY_INSECURE=1
 GLITCH_DEPLOY_CONCURRENCY=4
+GLITCH_DEPLOY_PART_SIZE=10485760
 GLITCH_DEPLOY_POLL_INTERVAL_MS=5000
 GLITCH_DEPLOY_POLL_TIMEOUT_MS=1800000
+GLITCH_DEPLOY_POLL_INTERVAL_SECONDS=5
+GLITCH_DEPLOY_POLL_TIMEOUT_SECONDS=1800
 ```
+
+`GLITCH_DEPLOY_CONCURRENCY`, `GLITCH_DEPLOY_POLL_INTERVAL_MS`, and `GLITCH_DEPLOY_POLL_TIMEOUT_MS` are used by the Node CLI. The basic shell CLI uploads multipart parts sequentially and uses the `SECONDS` polling variables.
 
 ## Test
 
@@ -279,6 +435,11 @@ CLI tests:
 npm test
 npm run lint
 ```
+
+The test suite covers both implementations:
+
+- Node CLI config, validation, dry-run, local upload fallback, and multipart upload.
+- Basic shell help, `doctor`, dry-run folder archiving, title-token secret refusal in manifests, unsafe entry rejection, local upload fallback, and multipart upload with ETag completion.
 
 Backend deployment/token tests must be run through Docker from the backend repository:
 

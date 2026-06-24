@@ -1,0 +1,903 @@
+#!/usr/bin/env sh
+
+# Glitch basic deploy client.
+# This script intentionally avoids Node, npm, Bash-only syntax, jq-only JSON,
+# and cloud SDKs. It works best in POSIX-compatible shells such as sh, bash,
+# zsh, dash, ash, Git Bash, and WSL.
+
+set -u
+
+VERSION="0.1.0"
+API_PRODUCTION="https://api.glitch.fun/api"
+API_LOCAL="https://api.glitch.local/api"
+MIN_PART_SIZE=5242880
+DEFAULT_PART_SIZE=10485760
+MAX_PARTS=10000
+
+COMMAND="deploy"
+SOURCE=""
+TITLE_ID="${GLITCH_TITLE_ID:-}"
+TITLE_TOKEN="${GLITCH_TITLE_TOKEN:-${GLITCH_API_TOKEN:-}}"
+DEPLOY_ENV="${GLITCH_DEPLOY_ENV:-production}"
+API_URL="${GLITCH_API_URL:-}"
+VERSION_STRING=""
+ENTRY_POINT=""
+DEPLOYMENT_TYPE=""
+BUILD_TYPE="production"
+UE_VERSION=""
+MANIFEST_PATH=""
+WAIT=0
+DRY_RUN=0
+INSECURE="${GLITCH_DEPLOY_INSECURE:-0}"
+POLL_INTERVAL="${GLITCH_DEPLOY_POLL_INTERVAL_SECONDS:-5}"
+POLL_TIMEOUT="${GLITCH_DEPLOY_POLL_TIMEOUT_SECONDS:-1800}"
+PART_SIZE="${GLITCH_DEPLOY_PART_SIZE:-}"
+VARS=""
+TMP_ROOT=""
+
+info() {
+  printf '%s\n' "$*" >&2
+}
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  cleanup
+  exit 1
+}
+
+cleanup() {
+  if [ -n "${TMP_ROOT:-}" ] && [ -d "$TMP_ROOT" ]; then
+    rm -rf "$TMP_ROOT"
+  fi
+}
+
+trap cleanup EXIT INT TERM
+
+have() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+require_tool() {
+  have "$1" || die "Missing required tool: $1"
+}
+
+usage() {
+  cat <<'USAGE'
+Glitch Basic Deploy
+
+Usage:
+  glitch-deploy-basic deploy <folder-or-zip> --title <title-id> --token <deploy-title-token> [options]
+  glitch-deploy-basic validate-token --title <title-id> --token <deploy-title-token>
+  glitch-deploy-basic status --title <title-id> --token <deploy-title-token>
+  glitch-deploy-basic doctor
+
+Deploy options:
+  --env production|local
+  --api-url <url>
+  --title <title-id>
+  --token <deploy-title-token>
+  --version <version>
+  --entry <relative-entry-path>
+  --type iframe|wasm|node|streamed_native|pixel_streaming
+  --build-type production|playtest|demo
+  --ue-version <version>
+  --var KEY=VALUE
+  --manifest <path>
+  --wait
+  --dry-run
+  --insecure
+
+Environment:
+  GLITCH_TITLE_ID
+  GLITCH_TITLE_TOKEN
+  GLITCH_API_URL
+  GLITCH_DEPLOY_ENV
+  GLITCH_DEPLOY_INSECURE=1
+USAGE
+}
+
+normalize_api_url() {
+  printf '%s' "$1" | sed 's#/*$##'
+}
+
+resolve_api_url() {
+  if [ -n "$API_URL" ]; then
+    API_URL="$(normalize_api_url "$API_URL")"
+    return
+  fi
+
+  case "$DEPLOY_ENV" in
+    production) API_URL="$API_PRODUCTION" ;;
+    local) API_URL="$API_LOCAL" ;;
+    *) die "Unknown environment \"$DEPLOY_ENV\". Pass --api-url explicitly." ;;
+  esac
+}
+
+json_escape() {
+  json_escape_value=$1
+
+  if have jq; then
+    jq -Rn --arg value "$json_escape_value" '$value'
+    return
+  fi
+
+  if have python3; then
+    VALUE_TO_ESCAPE=$json_escape_value python3 - <<'PY'
+import json
+import os
+print(json.dumps(os.environ.get("VALUE_TO_ESCAPE", "")))
+PY
+    return
+  fi
+
+  case "$json_escape_value" in
+    *\\*|*\"*)
+      die "Install jq or python3 to use values containing quotes or backslashes."
+      ;;
+  esac
+
+  printf '"%s"' "$json_escape_value"
+}
+
+json_unescape_basic() {
+  sed 's#\\/#/#g; s#\\u0026#\&#g; s#\\"#"#g'
+}
+
+json_get_string() {
+  key=$1
+  json=$2
+
+  if have jq; then
+    printf '%s' "$json" | jq -r --arg key "$key" '.[$key] // empty'
+    return
+  fi
+
+  if have python3; then
+    JSON_KEY=$key JSON_TEXT=$json python3 - <<'PY'
+import json
+import os
+try:
+    value = json.loads(os.environ.get("JSON_TEXT", "{}")).get(os.environ["JSON_KEY"], "")
+    print("" if value is None else value)
+except Exception:
+    print("")
+PY
+    return
+  fi
+
+  printf '%s' "$json" \
+    | tr '\n' ' ' \
+    | sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | json_unescape_basic
+}
+
+json_get_bool() {
+  key=$1
+  json=$2
+
+  if have jq; then
+    printf '%s' "$json" | jq -r --arg key "$key" '.[$key] // empty'
+    return
+  fi
+
+  if have python3; then
+    JSON_KEY=$key JSON_TEXT=$json python3 - <<'PY'
+import json
+import os
+try:
+    value = json.loads(os.environ.get("JSON_TEXT", "{}")).get(os.environ["JSON_KEY"], "")
+    print("true" if value is True else "false" if value is False else "")
+except Exception:
+    print("")
+PY
+    return
+  fi
+
+  printf '%s' "$json" | tr '\n' ' ' | sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p'
+}
+
+json_get_part_url() {
+  part=$1
+  json=$2
+
+  if have jq; then
+    printf '%s' "$json" | jq -r --arg part "$part" '.urls[$part] // empty'
+    return
+  fi
+
+  if have python3; then
+    JSON_PART=$part JSON_TEXT=$json python3 - <<'PY'
+import json
+import os
+try:
+    urls = json.loads(os.environ.get("JSON_TEXT", "{}")).get("urls", {})
+    print(urls.get(os.environ["JSON_PART"], ""))
+except Exception:
+    print("")
+PY
+    return
+  fi
+
+  printf '%s' "$json" \
+    | tr '\n' ' ' \
+    | sed -n 's/.*"'"$part"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | json_unescape_basic
+}
+
+json_find_build_status() {
+  build_id=$1
+  json=$2
+
+  if have jq; then
+    printf '%s' "$json" | jq -r --arg id "$build_id" '.data[]? | select(.id == $id) | .status // empty' | sed -n '1p'
+    return
+  fi
+
+  if have python3; then
+    JSON_BUILD_ID=$build_id JSON_TEXT=$json python3 - <<'PY'
+import json
+import os
+try:
+    wanted = os.environ["JSON_BUILD_ID"]
+    for item in json.loads(os.environ.get("JSON_TEXT", "{}")).get("data", []):
+        if item.get("id") == wanted:
+            print(item.get("status", ""))
+            break
+except Exception:
+    print("")
+PY
+    return
+  fi
+
+  printf ''
+}
+
+read_manifest_value() {
+  key=$1
+
+  if [ -z "$MANIFEST_PATH" ] || [ ! -f "$MANIFEST_PATH" ]; then
+    printf ''
+    return
+  fi
+
+  json_get_string "$key" "$(cat "$MANIFEST_PATH")"
+}
+
+find_manifest() {
+  if [ -n "$MANIFEST_PATH" ]; then
+    return
+  fi
+
+  if [ -n "$SOURCE" ] && [ -d "$SOURCE" ]; then
+    if [ -f "$SOURCE/glitch.deploy.json" ]; then
+      MANIFEST_PATH="$SOURCE/glitch.deploy.json"
+      return
+    fi
+
+    if [ -f "$SOURCE/.glitch/deploy.json" ]; then
+      MANIFEST_PATH="$SOURCE/.glitch/deploy.json"
+      return
+    fi
+  fi
+
+  if [ -f "glitch.deploy.json" ]; then
+    MANIFEST_PATH="glitch.deploy.json"
+    return
+  fi
+
+  if [ -f ".glitch/deploy.json" ]; then
+    MANIFEST_PATH=".glitch/deploy.json"
+  fi
+}
+
+curl_common() {
+  if [ "$INSECURE" = "1" ] || [ "$INSECURE" = "true" ]; then
+    curl -k "$@"
+  else
+    curl "$@"
+  fi
+}
+
+api_json() {
+  method=$1
+  path=$2
+  body=${3:-}
+
+  require_tool curl
+  require_tool mktemp
+
+  output_file=$(mktemp)
+  if [ -n "$body" ]; then
+    status=$(curl_common -sS -X "$method" \
+      -H "Accept: application/json" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $TITLE_TOKEN" \
+      -H "User-Agent: Glitch-Cli-Deploy-Basic/$VERSION" \
+      --data "$body" \
+      -o "$output_file" \
+      -w "%{http_code}" \
+      "$API_URL$path") || {
+        rm -f "$output_file"
+        die "API request failed before a response was received."
+      }
+  else
+    status=$(curl_common -sS -X "$method" \
+      -H "Accept: application/json" \
+      -H "Authorization: Bearer $TITLE_TOKEN" \
+      -H "User-Agent: Glitch-Cli-Deploy-Basic/$VERSION" \
+      -o "$output_file" \
+      -w "%{http_code}" \
+      "$API_URL$path") || {
+        rm -f "$output_file"
+        die "API request failed before a response was received."
+      }
+  fi
+
+  response_body=$(cat "$output_file")
+  rm -f "$output_file"
+
+  case "$status" in
+    2*) printf '%s' "$response_body" ;;
+    *) die "API request failed with HTTP $status: $response_body" ;;
+  esac
+}
+
+put_file() {
+  put_upload_url=$1
+  put_source_path=$2
+
+  require_tool curl
+  require_tool mktemp
+
+  output_file=$(mktemp)
+  status=$(curl_common -sS -X PUT \
+    -H "Content-Type: application/zip" \
+    --data-binary "@$put_source_path" \
+    -o "$output_file" \
+    -w "%{http_code}" \
+    "$put_upload_url") || {
+      rm -f "$output_file"
+      die "Upload failed before a response was received."
+    }
+
+  response_body=$(cat "$output_file")
+  rm -f "$output_file"
+
+  case "$status" in
+    2*) return 0 ;;
+    *) die "Upload failed with HTTP $status: $response_body" ;;
+  esac
+}
+
+put_part() {
+  put_part_url=$1
+  put_part_file=$2
+  put_header_file=$3
+
+  require_tool curl
+  require_tool mktemp
+
+  output_file=$(mktemp)
+  status=$(curl_common -sS -X PUT \
+    --data-binary "@$put_part_file" \
+    -D "$put_header_file" \
+    -o "$output_file" \
+    -w "%{http_code}" \
+    "$put_part_url") || {
+      rm -f "$output_file"
+      die "Part upload failed before a response was received."
+    }
+
+  response_body=$(cat "$output_file")
+  rm -f "$output_file"
+
+  case "$status" in
+    2*) return 0 ;;
+    *) die "Part upload failed with HTTP $status: $response_body" ;;
+  esac
+}
+
+archive_tool_name() {
+  if have zip; then
+    printf 'zip'
+  elif have python3; then
+    printf 'python3'
+  elif have 7z; then
+    printf '7z'
+  elif have pwsh; then
+    printf 'pwsh'
+  elif have powershell; then
+    printf 'powershell'
+  else
+    printf ''
+  fi
+}
+
+create_archive_with_python() {
+  src=$1
+  dest=$2
+  ARCHIVE_SRC=$src ARCHIVE_DEST=$dest python3 - <<'PY'
+import os
+import zipfile
+
+src = os.environ["ARCHIVE_SRC"]
+dest = os.environ["ARCHIVE_DEST"]
+excluded_dirs = {".git", ".glitch", ".glitch-deploy", "node_modules"}
+excluded_files = {".DS_Store", "glitch.deploy.json"}
+
+with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as archive:
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in excluded_dirs]
+        for filename in files:
+            if filename in excluded_files:
+                continue
+            full = os.path.join(root, filename)
+            rel = os.path.relpath(full, src)
+            archive.write(full, rel)
+PY
+}
+
+create_archive() {
+  src=$1
+  dest=$2
+  tool=$(archive_tool_name)
+
+  [ -n "$tool" ] || die "No archive tool found. Install zip, python3, 7z, or PowerShell, or pass a pre-built .zip file."
+
+  case "$tool" in
+    zip)
+      (cd "$src" && zip -qr "$dest" . -x ".git/*" ".glitch/*" ".glitch-deploy/*" "node_modules/*" "glitch.deploy.json" ".DS_Store") \
+        || die "zip failed while creating deployment archive."
+      ;;
+    python3)
+      create_archive_with_python "$src" "$dest" || die "python3 failed while creating deployment archive."
+      ;;
+    7z)
+      (cd "$src" && 7z a -tzip "$dest" . -xr'!.git' -xr'!.glitch' -xr'!.glitch-deploy' -xr'!node_modules' -x'!glitch.deploy.json' -x'!.DS_Store' >/dev/null) \
+        || die "7z failed while creating deployment archive."
+      ;;
+    pwsh|powershell)
+      "$tool" -NoProfile -Command "Compress-Archive -Path '$src/*' -DestinationPath '$dest' -Force" \
+        || die "PowerShell failed while creating deployment archive."
+      ;;
+  esac
+}
+
+file_size() {
+  require_tool wc
+  wc -c < "$1" | tr -d ' '
+}
+
+safe_relative_path() {
+  sr_value=$1
+  sr_field=$2
+  sr_path_only=$(printf '%s' "$sr_value" | sed 's/[?].*$//')
+
+  case "$sr_path_only" in
+    "" ) return 0 ;;
+    /*|*..*|*\\*|[A-Za-z]:*) die "$sr_field must be a relative path inside the deployment artifact." ;;
+  esac
+}
+
+validate_common_config() {
+  [ -n "$TITLE_ID" ] || die "Missing title id. Pass --title or set GLITCH_TITLE_ID."
+  [ -n "$TITLE_TOKEN" ] || die "Missing title token. Pass --token or set GLITCH_TITLE_TOKEN."
+  require_tool wc
+  require_tool tr
+
+  case "$BUILD_TYPE" in
+    production|playtest|demo) ;;
+    *) die "Invalid build type \"$BUILD_TYPE\". Use production, playtest, or demo." ;;
+  esac
+
+  case "$DEPLOYMENT_TYPE" in
+    iframe|wasm|node|streamed_native|pixel_streaming) ;;
+    *) die "Invalid deployment type \"$DEPLOYMENT_TYPE\"." ;;
+  esac
+
+  [ -n "$VERSION_STRING" ] || die "Missing version. Pass --version or add version to glitch.deploy.json."
+  version_length=$(printf '%s' "$VERSION_STRING" | wc -c | tr -d ' ')
+  [ "$version_length" -le 20 ] || die "Version must be 20 characters or fewer."
+
+  safe_relative_path "$ENTRY_POINT" "entry_point"
+}
+
+validate_source() {
+  [ -n "$SOURCE" ] || die "Missing source path."
+
+  if [ -f "$SOURCE" ]; then
+    case "$SOURCE" in
+      *.zip|*.ZIP) return 0 ;;
+      *) die "File sources must be .zip archives." ;;
+    esac
+  fi
+
+  [ -d "$SOURCE" ] || die "Source path does not exist: $SOURCE"
+
+  case "$DEPLOYMENT_TYPE" in
+    iframe|wasm)
+      [ -f "$SOURCE/$ENTRY_POINT" ] || die "Static web deployments need a root entry file: $ENTRY_POINT"
+      ;;
+    pixel_streaming)
+      case "$ENTRY_POINT" in
+        *.sh|*.SH|*.exe|*.EXE) ;;
+        *) die "Pixel Streaming deployments need --entry pointing to a .sh or .exe launcher." ;;
+      esac
+      [ -f "$SOURCE/$ENTRY_POINT" ] || die "Pixel Streaming launcher was not found: $ENTRY_POINT"
+      ;;
+    node)
+      context="."
+      [ -f "$SOURCE/$context/package.json" ] || die "Node deployments need package.json in the build context."
+      ;;
+  esac
+}
+
+prepare_archive() {
+  if [ -f "$SOURCE" ]; then
+    ARCHIVE_PATH="$SOURCE"
+    return
+  fi
+
+  require_tool mktemp
+  TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/glitch-deploy-basic.XXXXXX") || die "Could not create a temp directory."
+  ARCHIVE_PATH="$TMP_ROOT/build.zip"
+  create_archive "$SOURCE" "$ARCHIVE_PATH"
+}
+
+ensure_tmp_root() {
+  if [ -z "$TMP_ROOT" ] || [ ! -d "$TMP_ROOT" ]; then
+    require_tool mktemp
+    TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/glitch-deploy-basic.XXXXXX") || die "Could not create a temp directory."
+  fi
+}
+
+custom_variables_json() {
+  if [ -z "$VARS" ]; then
+    printf '{}'
+    return
+  fi
+
+  json="{"
+  first=1
+  old_ifs=$IFS
+  IFS='
+'
+  for pair in $VARS; do
+    cv_key=${pair%%=*}
+    cv_value=${pair#*=}
+    [ "$cv_key" != "$pair" ] || die "Custom variables must use KEY=VALUE syntax: $pair"
+    safe_relative_path "$cv_key" "custom variable key"
+    key_json=$(json_escape "$cv_key")
+    value_json=$(json_escape "$cv_value")
+    if [ "$first" -eq 1 ]; then
+      first=0
+    else
+      json="$json,"
+    fi
+    json="$json$key_json:$value_json"
+  done
+  IFS=$old_ifs
+  json="$json}"
+  printf '%s' "$json"
+}
+
+confirm_payload() {
+  file_path=$1
+  custom_json=$(custom_variables_json)
+  payload="{"
+  payload="$payload\"file_path\":$(json_escape "$file_path"),"
+  payload="$payload\"version_string\":$(json_escape "$VERSION_STRING"),"
+  payload="$payload\"entry_point\":$(json_escape "$ENTRY_POINT"),"
+  payload="$payload\"build_type\":$(json_escape "$BUILD_TYPE"),"
+  payload="$payload\"deployment_type\":$(json_escape "$DEPLOYMENT_TYPE"),"
+  payload="$payload\"custom_variables\":$custom_json"
+  if [ -n "$UE_VERSION" ]; then
+    payload="$payload,\"ue_version\":$(json_escape "$UE_VERSION")"
+  fi
+  payload="$payload}"
+  printf '%s' "$payload"
+}
+
+upload_archive() {
+  size=$(file_size "$ARCHIVE_PATH")
+  [ "$size" -gt 0 ] || die "Deployment archive is empty."
+
+  session=$(api_json POST "/titles/$TITLE_ID/deployments/multipart/initiate" "{}")
+  upload_url=$(json_get_string upload_url "$session")
+  file_path=$(json_get_string file_path "$session")
+  upload_id=$(json_get_string upload_id "$session")
+
+  [ -n "$file_path" ] || die "Backend did not return file_path."
+
+  if [ -n "$upload_url" ]; then
+    info "Uploading archive with local upload URL..."
+    put_file "$upload_url" "$ARCHIVE_PATH"
+    printf '%s' "$file_path"
+    return
+  fi
+
+  [ -n "$upload_id" ] || die "Backend did not return upload_id."
+  require_tool dd
+  require_tool awk
+  ensure_tmp_root
+
+  if [ -z "$PART_SIZE" ]; then
+    PART_SIZE=$DEFAULT_PART_SIZE
+    computed=$(( (size + 9499) / 9500 ))
+    if [ "$computed" -gt "$PART_SIZE" ]; then
+      PART_SIZE=$computed
+    fi
+  fi
+
+  if [ "$PART_SIZE" -lt "$MIN_PART_SIZE" ]; then
+    PART_SIZE=$MIN_PART_SIZE
+  fi
+
+  part_count=$(( (size + PART_SIZE - 1) / PART_SIZE ))
+  [ "$part_count" -le "$MAX_PARTS" ] || die "Archive is too large for multipart upload at part size $PART_SIZE."
+
+  numbers=""
+  part=1
+  while [ "$part" -le "$part_count" ]; do
+    if [ -z "$numbers" ]; then
+      numbers="$part"
+    else
+      numbers="$numbers,$part"
+    fi
+    part=$((part + 1))
+  done
+
+  urls_body="{\"upload_id\":$(json_escape "$upload_id"),\"file_path\":$(json_escape "$file_path"),\"part_numbers\":[$numbers]}"
+  urls_response=$(api_json POST "/titles/$TITLE_ID/deployments/multipart/urls" "$urls_body")
+
+  parts_json=""
+  part=1
+  while [ "$part" -le "$part_count" ]; do
+    part_file="$TMP_ROOT/part-$part"
+    header_file="$TMP_ROOT/part-$part.headers"
+    upload_part_url=$(json_get_part_url "$part" "$urls_response")
+    [ -n "$upload_part_url" ] || die "Backend did not return a signed URL for part $part."
+
+    dd if="$ARCHIVE_PATH" of="$part_file" bs="$PART_SIZE" skip=$((part - 1)) count=1 2>/dev/null \
+      || die "Could not read archive part $part."
+
+    info "Uploading part $part of $part_count..."
+    put_part "$upload_part_url" "$part_file" "$header_file"
+
+    etag=$(awk 'tolower($1)=="etag:" {gsub("\r","",$2); print $2}' "$header_file" | sed -n '1p')
+    [ -n "$etag" ] || die "Part $part uploaded but no ETag was returned."
+
+    part_record="{\"PartNumber\":$part,\"ETag\":$(json_escape "$etag")}"
+    if [ -z "$parts_json" ]; then
+      parts_json="$part_record"
+    else
+      parts_json="$parts_json,$part_record"
+    fi
+
+    rm -f "$part_file" "$header_file"
+    part=$((part + 1))
+  done
+
+  complete_body="{\"upload_id\":$(json_escape "$upload_id"),\"file_path\":$(json_escape "$file_path"),\"parts\":[$parts_json]}"
+  api_json POST "/titles/$TITLE_ID/deployments/multipart/complete" "$complete_body" >/dev/null
+  printf '%s' "$file_path"
+}
+
+wait_for_build() {
+  build_id=$1
+  elapsed=0
+
+  if ! have jq && ! have python3; then
+    info "Waiting requires jq or python3 to parse paginated deployment status. Skipping wait."
+    return
+  fi
+
+  while [ "$elapsed" -le "$POLL_TIMEOUT" ]; do
+    response=$(api_json GET "/titles/$TITLE_ID/deployments?per_page=50")
+    status=$(json_find_build_status "$build_id" "$response")
+
+    if [ -n "$status" ]; then
+      info "Build $build_id status: $status"
+      case "$status" in
+        ready|failed|inactive) return ;;
+      esac
+    fi
+
+    sleep "$POLL_INTERVAL"
+    elapsed=$((elapsed + POLL_INTERVAL))
+  done
+
+  die "Timed out waiting for build $build_id."
+}
+
+command_doctor() {
+  printf 'Glitch Basic Deploy doctor\n'
+  printf 'Required for API calls:\n'
+  for tool in curl sed wc tr mktemp; do
+    if have "$tool"; then
+      printf '  ok      %s\n' "$tool"
+    else
+      printf '  missing %s\n' "$tool"
+    fi
+  done
+
+  printf 'Archive support:\n'
+  tool=$(archive_tool_name)
+  if [ -n "$tool" ]; then
+    printf '  ok      %s\n' "$tool"
+  else
+    printf '  missing zip, python3, 7z, pwsh, or powershell\n'
+  fi
+
+  printf 'JSON support:\n'
+  if have jq; then
+    printf '  ok      jq\n'
+  elif have python3; then
+    printf '  ok      python3\n'
+  else
+    printf '  limited sed fallback only; install jq or python3 for complex JSON, manifests, and --wait\n'
+  fi
+
+  printf 'Multipart support:\n'
+  if have dd && have awk; then
+    printf '  ok      dd awk\n'
+  else
+    printf '  missing dd or awk; local upload URL mode may still work\n'
+  fi
+}
+
+command_validate_token() {
+  require_tool curl
+  validate_common_config
+  api_json GET "/titles/$TITLE_ID/deployments?per_page=1" >/dev/null
+  printf 'Title token is valid for this title.\n'
+}
+
+command_status() {
+  require_tool curl
+  validate_common_config
+  response=$(api_json GET "/titles/$TITLE_ID/deployments?per_page=10")
+  if have jq; then
+    printf '%s' "$response" | jq -r '.data[]? | [.id, (.version // .version_string // ""), (.status // ""), (.deployment_type // "")] | @tsv'
+  else
+    printf '%s\n' "$response"
+  fi
+}
+
+command_deploy() {
+  find_manifest
+
+  [ -n "$TITLE_ID" ] || TITLE_ID=$(read_manifest_value title_id)
+  [ -n "$VERSION_STRING" ] || VERSION_STRING=$(read_manifest_value version_string)
+  [ -n "$VERSION_STRING" ] || VERSION_STRING=$(read_manifest_value version)
+  [ -n "$ENTRY_POINT" ] || ENTRY_POINT=$(read_manifest_value entry_point)
+  [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE=$(read_manifest_value deployment_type)
+  [ -n "$BUILD_TYPE" ] || BUILD_TYPE=$(read_manifest_value build_type)
+  [ -n "$UE_VERSION" ] || UE_VERSION=$(read_manifest_value ue_version)
+
+  [ -n "$ENTRY_POINT" ] || ENTRY_POINT="index.html"
+  [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE="iframe"
+  [ -n "$VERSION_STRING" ] || VERSION_STRING=$(date '+%Y%m%d%H%M')
+
+  resolve_api_url
+  validate_common_config
+  validate_source
+  prepare_archive
+  archive_size=$(file_size "$ARCHIVE_PATH")
+  info "Archive ready: $ARCHIVE_PATH ($archive_size bytes)"
+
+  if [ "$DRY_RUN" = "1" ] || [ "$DRY_RUN" = "true" ]; then
+    info "Dry run complete. No upload was started."
+    return
+  fi
+
+  info "Validating title token against $API_URL..."
+  api_json GET "/titles/$TITLE_ID/deployments?per_page=1" >/dev/null
+
+  uploaded_file_path=$(upload_archive) || die "Upload failed."
+  info "Upload complete."
+
+  payload=$(confirm_payload "$uploaded_file_path")
+  confirm_response=$(api_json POST "/titles/$TITLE_ID/deployments/confirm" "$payload") || die "Deployment confirmation failed."
+  build_id=$(json_get_string id "$confirm_response")
+  build_status=$(json_get_string status "$confirm_response")
+
+  if [ -n "$build_id" ]; then
+    info "Deployment queued: $build_id"
+  else
+    info "Deployment queued."
+  fi
+
+  if [ -n "$build_status" ]; then
+    info "Build status: $build_status"
+  fi
+
+  if [ "$WAIT" = "1" ] && [ -n "$build_id" ]; then
+    wait_for_build "$build_id"
+  fi
+}
+
+parse_args() {
+  if [ "$#" -gt 0 ]; then
+    case "$1" in
+      deploy|validate-token|status|doctor|help)
+        COMMAND=$1
+        shift
+        ;;
+      --help|-h)
+        COMMAND=help
+        shift
+        ;;
+    esac
+  fi
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --help|-h) COMMAND=help; shift ;;
+      --env) shift; [ "$#" -gt 0 ] || die "--env needs a value"; DEPLOY_ENV=$1; shift ;;
+      --env=*) DEPLOY_ENV=${1#*=}; shift ;;
+      --api-url) shift; [ "$#" -gt 0 ] || die "--api-url needs a value"; API_URL=$1; shift ;;
+      --api-url=*) API_URL=${1#*=}; shift ;;
+      --title|--title-id) shift; [ "$#" -gt 0 ] || die "--title needs a value"; TITLE_ID=$1; shift ;;
+      --title=*|--title-id=*) TITLE_ID=${1#*=}; shift ;;
+      --token) shift; [ "$#" -gt 0 ] || die "--token needs a value"; TITLE_TOKEN=$1; shift ;;
+      --token=*) TITLE_TOKEN=${1#*=}; shift ;;
+      --version|--version-string) shift; [ "$#" -gt 0 ] || die "--version needs a value"; VERSION_STRING=$1; shift ;;
+      --version=*|--version-string=*) VERSION_STRING=${1#*=}; shift ;;
+      --entry|--entry-point) shift; [ "$#" -gt 0 ] || die "--entry needs a value"; ENTRY_POINT=$1; shift ;;
+      --entry=*|--entry-point=*) ENTRY_POINT=${1#*=}; shift ;;
+      --type|--deployment-type) shift; [ "$#" -gt 0 ] || die "--type needs a value"; DEPLOYMENT_TYPE=$1; shift ;;
+      --type=*|--deployment-type=*) DEPLOYMENT_TYPE=${1#*=}; shift ;;
+      --build-type) shift; [ "$#" -gt 0 ] || die "--build-type needs a value"; BUILD_TYPE=$1; shift ;;
+      --build-type=*) BUILD_TYPE=${1#*=}; shift ;;
+      --ue-version) shift; [ "$#" -gt 0 ] || die "--ue-version needs a value"; UE_VERSION=$1; shift ;;
+      --ue-version=*) UE_VERSION=${1#*=}; shift ;;
+      --manifest) shift; [ "$#" -gt 0 ] || die "--manifest needs a value"; MANIFEST_PATH=$1; shift ;;
+      --manifest=*) MANIFEST_PATH=${1#*=}; shift ;;
+      --var) shift; [ "$#" -gt 0 ] || die "--var needs KEY=VALUE"; VARS="${VARS}${VARS:+
+}$1"; shift ;;
+      --var=*) VARS="${VARS}${VARS:+
+}${1#*=}"; shift ;;
+      --wait) WAIT=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      --insecure) INSECURE=1; shift ;;
+      --) shift; break ;;
+      --*) die "Unknown option: $1" ;;
+      *)
+        if [ -z "$SOURCE" ]; then
+          SOURCE=$1
+          shift
+        else
+          die "Unexpected argument: $1"
+        fi
+        ;;
+    esac
+  done
+}
+
+main() {
+  parse_args "$@"
+
+  case "$COMMAND" in
+    help) usage ;;
+    doctor) command_doctor ;;
+    validate-token)
+      resolve_api_url
+      [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE="iframe"
+      [ -n "$VERSION_STRING" ] || VERSION_STRING="0"
+      [ -n "$ENTRY_POINT" ] || ENTRY_POINT="index.html"
+      command_validate_token
+      ;;
+    status)
+      resolve_api_url
+      [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE="iframe"
+      [ -n "$VERSION_STRING" ] || VERSION_STRING="0"
+      [ -n "$ENTRY_POINT" ] || ENTRY_POINT="index.html"
+      command_status
+      ;;
+    deploy) command_deploy ;;
+    *) die "Unknown command: $COMMAND" ;;
+  esac
+}
+
+main "$@"
