@@ -4,6 +4,7 @@ import path from 'node:path';
 import { CliError } from './errors.js';
 import { findManifest, readManifest } from './manifest.js';
 import { normalizeApiUrl } from './format.js';
+import { readCredentials, readProjectLink } from './project.js';
 
 export const API_PRESETS = {
   production: 'https://api.glitch.fun/api',
@@ -114,6 +115,33 @@ export async function resolveApiConfig(parsed, env = process.env) {
   };
 }
 
+export async function resolveHostingConfig(parsed, env = process.env, cwd = process.cwd()) {
+  const [project, credentials] = await Promise.all([readProjectLink(cwd), readCredentials(env)]);
+  const deployEnv = parsed.options.env || env.GLITCH_DEPLOY_ENV || project.env || credentials.env || 'production';
+  const apiUrl = normalizeApiUrl(parsed.options.apiUrl || env.GLITCH_API_URL || project.api_url || credentials.api_url || API_PRESETS[deployEnv]);
+  if (!apiUrl) throw new CliError(`Unknown deploy environment "${deployEnv}". Pass --api-url explicitly.`);
+
+  const sourcePath = parsed.positionals[0] || parsed.options.dir || parsed.options.source;
+  return {
+    env: deployEnv,
+    apiUrl,
+    sourcePath,
+    buildId: parsed.options.build || parsed.options.buildId,
+    titleId: parsed.options.title || parsed.options.titleId || env.GLITCH_TITLE_ID || project.title_id || credentials.title_id,
+    siteId: parsed.options.site || parsed.options.siteId || env.GLITCH_HOSTING_SITE_ID || project.site_id,
+    hostingToken: parsed.options.token || env.GLITCH_HOSTING_TOKEN || credentials.hosting_token,
+    versionString: parsed.options.version || await readPackageVersion(sourcePath) || timestampVersion(),
+    entryPoint: parsed.options.entry || project.entry_point || 'index.html',
+    wait: parsed.options.wait === false ? false : true,
+    promote: parsed.options.promote === false ? false : true,
+    dryRun: parsed.options.dryRun === true || parsed.options.dryRun === 'true',
+    insecure: parsed.options.insecure === true || parsed.options.insecure === 'true' || env.GLITCH_DEPLOY_INSECURE === '1',
+    pollIntervalMs: Number(parsed.options.pollIntervalMs || env.GLITCH_DEPLOY_POLL_INTERVAL_MS || 5000),
+    pollTimeoutMs: Number(parsed.options.pollTimeoutMs || env.GLITCH_DEPLOY_POLL_TIMEOUT_MS || 30 * 60 * 1000),
+    perPage: Number(parsed.options.perPage || 20),
+  };
+}
+
 function nextValue(tokens) {
   if (tokens[0] === undefined || tokens[0].startsWith('--')) {
     return true;
@@ -213,6 +241,7 @@ async function inferEntryPoint(sourcePath, customVariables) {
 }
 
 async function readPackageVersion(sourcePath) {
+  if (!sourcePath) return null;
   const absolute = path.resolve(sourcePath);
   const stat = await fs.stat(absolute).catch(() => null);
   const packagePath = stat?.isDirectory() ? path.join(absolute, 'package.json') : null;

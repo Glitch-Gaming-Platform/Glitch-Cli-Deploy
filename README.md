@@ -1,4 +1,52 @@
-# Glitch CLI Deploy
+# Glitch CLI
+
+The full Node CLI now handles two separate products:
+
+- Website hosting on Azure, billed by bandwidth, with releases and rollback.
+- Glitch Store distribution, which continues to use its separate distribution token and fee.
+
+## Host A Game Website
+
+Install the public CLI and save the hosting token created on the game's Hosting page:
+
+```bash
+npm install -g glitch-cli-deploy
+glitch login --token "$GLITCH_HOSTING_TOKEN"
+```
+
+Link the current project once. The link file contains only the title and hosting site IDs; it never stores the token:
+
+```bash
+glitch link --title "your-title-id" --site "your-hosting-site-id"
+```
+
+Build the game, then upload and publish its web folder:
+
+```bash
+npm run build
+glitch host ./dist --version 1.0.0
+```
+
+The same command accepts a prebuilt ZIP. By default it waits for Azure processing and publishes the release. Use `--no-promote` when the release should be prepared without going live.
+
+For a server-rendered or Node game site, deploy the Node build through Glitch's existing build system, then publish that ready build as the independent Hosting release:
+
+```bash
+glitch host --build "ready-node-build-id" --version 1.0.0
+```
+
+```bash
+glitch releases
+glitch rollback "an-earlier-release-id"
+glitch usage
+glitch open
+```
+
+`glitch usage` reports pooled monthly bandwidth for the business account. Website hosting does not change Store distribution status or consume the Store distribution fee.
+
+Hosting credentials are saved with owner-only file permissions under the operating system's user configuration directory. For CI, skip `glitch login` and set `GLITCH_HOSTING_TOKEN`, `GLITCH_TITLE_ID`, and `GLITCH_HOSTING_SITE_ID` as protected secrets.
+
+## Store Build Deployment
 
 This repository provides two ways to upload a game build directly to the Glitch Backend without going through the Glitch Frontend.
 

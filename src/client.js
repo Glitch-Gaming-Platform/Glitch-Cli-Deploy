@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 
+import Glitch from 'glitch-javascript-sdk';
+
 import { ApiError, CliError } from './errors.js';
 import { normalizeApiUrl } from './format.js';
 
@@ -13,52 +15,27 @@ export class DeploymentClient {
     this.token = token;
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
+    Glitch.config.Config.setConfig(this.apiUrl, this.token);
   }
 
   async listDeployments(titleId, query = {}) {
-    const params = new URLSearchParams(query);
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    return this.request('GET', `/titles/${titleId}/deployments${suffix}`);
+    return sdkCall(() => Glitch.api.Titles.listBuilds(titleId, query));
   }
 
   async initiateMultipart(titleId) {
-    return this.request('POST', `/titles/${titleId}/deployments/multipart/initiate`, { json: {} });
+    return sdkCall(() => Glitch.api.Titles.initiateMultipartUpload(titleId, {}));
   }
 
   async getMultipartUrls(titleId, payload) {
-    return this.request('POST', `/titles/${titleId}/deployments/multipart/urls`, { json: payload });
+    return sdkCall(() => Glitch.api.Titles.getMultipartUrls(titleId, payload));
   }
 
   async completeMultipart(titleId, payload) {
-    return this.request('POST', `/titles/${titleId}/deployments/multipart/complete`, { json: payload });
+    return sdkCall(() => Glitch.api.Titles.completeMultipartUpload(titleId, payload));
   }
 
   async confirmDeployment(titleId, payload) {
-    return this.request('POST', `/titles/${titleId}/deployments/confirm`, { json: payload });
-  }
-
-  async request(method, apiPath, options = {}) {
-    const headers = {
-      Accept: 'application/json',
-      Authorization: `Bearer ${this.token}`,
-      'User-Agent': 'Glitch-Cli-Deploy/0.1',
-      ...(options.headers || {}),
-    };
-
-    let body = options.body;
-    if (options.json !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(options.json);
-    }
-
-    const response = await this.fetch(`${this.apiUrl}${apiPath}`, {
-      method,
-      headers,
-      body,
-      signal: timeoutSignal(this.timeoutMs),
-    });
-
-    return parseApiResponse(response);
+    return sdkCall(() => Glitch.api.Titles.confirmDeployment(titleId, payload));
   }
 
   async putFile(url, filePath, headers = {}) {
@@ -107,23 +84,75 @@ export class DeploymentClient {
   }
 }
 
-async function parseApiResponse(response) {
-  const text = await response.text();
-  const data = text ? parseJsonOrText(text) : null;
+export class HostingClient {
+  constructor({ apiUrl, token, fetchImpl = globalThis.fetch, timeoutMs = 120000 }) {
+    if (!fetchImpl) {
+      throw new CliError('This CLI requires Node 18+ with global fetch support.');
+    }
 
-  if (!response.ok) {
-    const message = data?.message || data?.error || `API request failed with HTTP ${response.status}.`;
-    throw new ApiError(message, { status: response.status, data });
+    this.apiUrl = normalizeApiUrl(apiUrl);
+    this.token = token;
+    this.fetch = fetchImpl;
+    this.timeoutMs = timeoutMs;
+    Glitch.config.Config.setConfig(this.apiUrl, this.token);
   }
 
-  return data;
+  async dashboard(titleId) {
+    return sdkCall(() => Glitch.api.Hosting.dashboard(titleId));
+  }
+
+  async releases(titleId, siteId, query = {}) {
+    return sdkCall(() => Glitch.api.Hosting.releases(titleId, siteId, query));
+  }
+
+  async createUploadUrl(titleId, siteId) {
+    return sdkCall(() => Glitch.api.Hosting.createUploadUrl(titleId, siteId));
+  }
+
+  async createRelease(titleId, siteId, payload) {
+    return sdkCall(() => Glitch.api.Hosting.createRelease(titleId, siteId, payload));
+  }
+
+  async promoteRelease(titleId, siteId, releaseId) {
+    return sdkCall(() => Glitch.api.Hosting.promoteRelease(titleId, siteId, releaseId));
+  }
+
+  async putFile(url, filePath, headers = {}) {
+    const stat = await fs.promises.stat(filePath);
+    const response = await this.fetch(url, {
+      method: 'PUT',
+      headers: {
+        'x-ms-blob-type': 'BlockBlob',
+        'Content-Type': 'application/zip',
+        'Content-Length': String(stat.size),
+        ...headers,
+      },
+      body: fs.createReadStream(filePath),
+      duplex: 'half',
+      signal: timeoutSignal(this.timeoutMs),
+    });
+
+    if (!response.ok) {
+      throw new ApiError(`Azure upload failed with HTTP ${response.status}.`, {
+        status: response.status,
+        data: await safeText(response),
+      });
+    }
+
+    return response;
+  }
 }
 
-function parseJsonOrText(text) {
+async function sdkCall(operation) {
   try {
-    return JSON.parse(text);
-  } catch {
-    return text;
+    const response = await operation();
+    return response?.data ?? response;
+  } catch (error) {
+    const data = error?.response?.data;
+    throw new ApiError(data?.message || data?.error || error?.message || 'Glitch API request failed.', {
+      status: error?.response?.status,
+      data,
+    });
   }
 }
 

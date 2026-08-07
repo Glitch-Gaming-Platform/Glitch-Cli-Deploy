@@ -1,11 +1,12 @@
 {
-  "name": "@glitch-gaming-platform/cli-deploy",
-  "version": "0.1.0",
-  "description": "Command line deployment tool for Glitch game builds.",
+  "name": "glitch-cli-deploy",
+  "version": "0.2.2",
+  "description": "Deploy Glitch Store builds and Azure-hosted game websites.",
   "type": "module",
   "bin": {
-    "glitch-deploy": "./bin/glitch-deploy.js",
-    "glitch-deploy-basic": "./bin/glitch-deploy-basic"
+    "glitch": "bin/glitch-deploy.js",
+    "glitch-deploy": "bin/glitch-deploy.js",
+    "glitch-deploy-basic": "bin/glitch-deploy-basic"
   },
   "files": [
     "bin",
@@ -20,7 +21,7 @@
     "node": ">=18.18"
   },
   "dependencies": {
-    "archiver": "^7.0.1"
-  },
-  "devDependencies": {}
+    "archiver": "^7.0.1",
+    "glitch-javascript-sdk": "3.9.4"
+  }
 }

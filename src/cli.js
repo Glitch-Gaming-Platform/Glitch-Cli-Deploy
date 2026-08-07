@@ -1,7 +1,9 @@
 import { deploy, listDeployments, validateToken } from './deploy.js';
 import { CliError } from './errors.js';
 import { formatBytes } from './format.js';
-import { parseArgv, resolveApiConfig, resolveDeployConfig } from './config.js';
+import { host, listReleases, rollback, usage } from './hosting.js';
+import { parseArgv, resolveApiConfig, resolveDeployConfig, resolveHostingConfig } from './config.js';
+import { saveCredentials, saveProjectLink } from './project.js';
 
 export async function run(argv, deps = {}) {
   const parsed = parseArgv(argv);
@@ -45,6 +47,84 @@ export async function run(argv, deps = {}) {
     return result;
   }
 
+  if (parsed.command === 'login') {
+    const env = deps.env || process.env;
+    const token = parsed.options.token || env.GLITCH_HOSTING_TOKEN;
+    if (!token) throw new CliError('Usage: glitch login --token <gl_host_...>');
+    if (!String(token).startsWith('gl_host_')) throw new CliError('Website hosting requires a token beginning with gl_host_.');
+    const filePath = await saveCredentials({
+      hosting_token: token,
+      title_id: parsed.options.title || env.GLITCH_TITLE_ID,
+      api_url: parsed.options.apiUrl || env.GLITCH_API_URL,
+      env: parsed.options.env || env.GLITCH_DEPLOY_ENV || 'production',
+    }, env);
+    logger.info(`Hosting credentials saved securely to ${filePath}.`);
+    return;
+  }
+
+  if (parsed.command === 'link') {
+    const env = deps.env || process.env;
+    const titleId = parsed.options.title || env.GLITCH_TITLE_ID;
+    const siteId = parsed.options.site || env.GLITCH_HOSTING_SITE_ID;
+    if (!titleId || !siteId) throw new CliError('Usage: glitch link --title <title-id> --site <hosting-site-id>');
+    const filePath = await saveProjectLink({
+      title_id: titleId,
+      site_id: siteId,
+      entry_point: parsed.options.entry || 'index.html',
+      env: parsed.options.env || env.GLITCH_DEPLOY_ENV || 'production',
+      ...(parsed.options.apiUrl ? { api_url: parsed.options.apiUrl } : {}),
+    }, deps.cwd || process.cwd());
+    logger.info(`Linked this project in ${filePath}. No token was written to the project.`);
+    return;
+  }
+
+  if (parsed.command === 'host') {
+    const config = await resolveHostingConfig(parsed, deps.env || process.env, deps.cwd || process.cwd());
+    const result = await host(config, {
+      fetch: deps.fetch,
+      client: deps.client,
+      logger,
+      onProgress: ({ uploadedBytes, totalBytes }) => logger.info(`Uploaded ${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}`),
+    });
+    return result;
+  }
+
+  if (parsed.command === 'releases') {
+    const config = await resolveHostingConfig(parsed, deps.env || process.env, deps.cwd || process.cwd());
+    const response = await listReleases(config, { fetch: deps.fetch, client: deps.client });
+    const items = Array.isArray(response?.data) ? response.data : Array.isArray(response?.data?.data) ? response.data.data : [];
+    if (!items.length) logger.info('No website releases found.');
+    for (const item of items) logger.info(`${item.id} ${item.version || ''} ${item.status || ''}`.trim());
+    return response;
+  }
+
+  if (parsed.command === 'rollback' || parsed.command === 'promote') {
+    const config = await resolveHostingConfig(parsed, deps.env || process.env, deps.cwd || process.cwd());
+    const result = await rollback(config, parsed.positionals[0] || parsed.options.release, { fetch: deps.fetch, client: deps.client });
+    logger.info(`Published release ${result.id || parsed.positionals[0]}.`);
+    return result;
+  }
+
+  if (parsed.command === 'usage') {
+    const config = await resolveHostingConfig(parsed, deps.env || process.env, deps.cwd || process.cwd());
+    const response = await usage(config, { fetch: deps.fetch, client: deps.client });
+    const dashboard = response?.data ?? response;
+    const account = dashboard?.account || {};
+    logger.info(`${formatBytes(account.used_bandwidth_bytes || 0)} used of ${formatBytes(account.included_bandwidth_bytes || 0)} this month (${account.plan || 'free'} plan).`);
+    return response;
+  }
+
+  if (parsed.command === 'open') {
+    const config = await resolveHostingConfig(parsed, deps.env || process.env, deps.cwd || process.cwd());
+    const response = await usage(config, { fetch: deps.fetch, client: deps.client });
+    const dashboard = response?.data ?? response;
+    const sites = Array.isArray(dashboard?.sites?.data) ? dashboard.sites.data : dashboard?.sites || [];
+    const site = sites.find((item) => item.id === config.siteId) || sites[0];
+    if (!site?.url) throw new CliError('This hosting site does not have a public URL yet.');
+    logger.info(site.url);
+    return site.url;
+  }
+
   if (parsed.command === 'validate-token') {
     const config = await resolveApiConfig(parsed, deps.env || process.env);
     await validateToken(config, { fetch: deps.fetch, client: deps.client });
@@ -73,9 +153,17 @@ export async function run(argv, deps = {}) {
 }
 
 function helpText() {
-  return `Glitch CLI Deploy
+  return `Glitch CLI
 
 Usage:
+  glitch login --token <gl_host_...>
+  glitch link --title <title-id> --site <hosting-site-id>
+  glitch host <folder-or-zip> [--version <version>] [--no-promote]
+  glitch host --build <ready-node-build-id> [--version <version>]
+  glitch releases
+  glitch rollback <release-id>
+  glitch usage
+  glitch open
   glitch-deploy deploy <folder-or-zip> --title <title-id> --token <deploy-title-token> [options]
   glitch-deploy validate-token --title <title-id> --token <deploy-title-token>
   glitch-deploy status --title <title-id> --token <deploy-title-token>
@@ -96,6 +184,8 @@ Deploy options:
   --insecure                      Allow local self-signed TLS certificates.
 
 Environment:
+  GLITCH_HOSTING_TOKEN
+  GLITCH_HOSTING_SITE_ID
   GLITCH_TITLE_ID
   GLITCH_TITLE_TOKEN
   GLITCH_API_URL
