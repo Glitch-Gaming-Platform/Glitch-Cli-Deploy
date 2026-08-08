@@ -22,7 +22,7 @@ export async function host(config, deps = {}) {
       game_build_id: config.buildId,
       entry_point: config.entryPoint || 'index.html',
     }));
-    logger.info(`Website release queued from Node build: ${release.id || '(release id unavailable)'}`);
+    logger.info(`Website release queued from existing game build: ${release.id || '(release id unavailable)'}`);
     const ready = await waitForRelease(client, config, release.id, logger);
     if (!config.promote) return { release: ready };
     const promoted = unwrap(await client.promoteRelease(config.titleId, config.siteId, release.id));
@@ -43,10 +43,10 @@ export async function host(config, deps = {}) {
     await client.releases(config.titleId, config.siteId, { per_page: 1 });
     const signed = unwrap(await client.createUploadUrl(config.titleId, config.siteId));
     if (!signed?.upload_url || !signed?.blob_path) {
-      throw new CliError('Glitch did not return a complete Azure upload session.');
+      throw new CliError('Glitch did not return a complete secure upload session.');
     }
 
-    logger.info('Uploading securely to Azure...');
+    logger.info('Uploading securely to Glitch...');
     await client.putFile(signed.upload_url, archive.archivePath, signed.required_headers || {});
     deps.onProgress?.({ uploadedBytes: archive.size, totalBytes: archive.size });
 
@@ -108,7 +108,7 @@ function assertHostingConfig(config, options = {}) {
   if (!config.titleId) throw new CliError('Missing title id. Run glitch link or pass --title.');
   if (options.site !== false && !config.siteId) throw new CliError('Missing hosting site id. Run glitch link or pass --site.');
   if (!config.hostingToken) throw new CliError('Missing hosting token. Run glitch login or set GLITCH_HOSTING_TOKEN.');
-  if (options.source && !config.sourcePath) throw new CliError('Usage: glitch host <folder-or-zip> --site <hosting-site-id>, or pass --build <ready-node-build-id>.');
+  if (options.source && !config.sourcePath) throw new CliError('Usage: glitch host <folder-or-zip> --site <hosting-site-id>, or pass --build <ready-game-build-id>.');
 }
 
 function unwrap(response) {

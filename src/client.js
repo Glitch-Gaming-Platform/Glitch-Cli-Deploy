@@ -133,7 +133,7 @@ export class HostingClient {
     });
 
     if (!response.ok) {
-      throw new ApiError(`Azure upload failed with HTTP ${response.status}.`, {
+      throw new ApiError(`Secure build upload failed with HTTP ${response.status}.`, {
         status: response.status,
         data: await safeText(response),
       });

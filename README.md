@@ -2,7 +2,7 @@
 
 The full Node CLI now handles two separate products:
 
-- Website hosting on Azure, billed by bandwidth, with releases and rollback.
+- Managed website hosting, billed by bandwidth, with releases and rollback.
 - Glitch Store distribution, which continues to use its separate distribution token and fee.
 
 ## Host A Game Website
@@ -20,16 +20,22 @@ Link the current project once. The link file contains only the title and hosting
 glitch link --title "your-title-id" --site "your-hosting-site-id"
 ```
 
-Build the game, then upload and publish its web folder:
+First check the game's **Deploy Game** page. If a compatible ready build already exists, reuse it without uploading the same files again:
+
+```bash
+glitch host --build "ready-game-build-id" --version 1.0.0
+```
+
+Only when the hosted website differs or no compatible build exists, build the game and publish its web folder:
 
 ```bash
 npm run build
 glitch host ./dist --version 1.0.0
 ```
 
-The same command accepts a prebuilt ZIP. By default it waits for Azure processing and publishes the release. Use `--no-promote` when the release should be prepared without going live.
+The same command accepts a prebuilt ZIP. By default it waits for release processing and publishes the release. Use `--no-promote` when the release should be prepared without going live.
 
-For a server-rendered or Node game site, deploy the Node build through Glitch's existing build system, then publish that ready build as the independent Hosting release:
+For a server-rendered or Node game site, use a ready Node build from Glitch's existing build system:
 
 ```bash
 glitch host --build "ready-node-build-id" --version 1.0.0
@@ -42,7 +48,7 @@ glitch usage
 glitch open
 ```
 
-`glitch usage` reports pooled monthly bandwidth for the business account. Website hosting does not change Store distribution status or consume the Store distribution fee.
+`glitch usage` reports pooled monthly bandwidth for the business account. Reusing a build does not link Hosting release state to Store distribution state or consume the Store distribution fee.
 
 Hosting credentials are saved with owner-only file permissions under the operating system's user configuration directory. For CI, skip `glitch login` and set `GLITCH_HOSTING_TOKEN`, `GLITCH_TITLE_ID`, and `GLITCH_HOSTING_SITE_ID` as protected secrets.
 
