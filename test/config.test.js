@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { parseArgv, resolveDeployConfig } from '../src/config.js';
+import { parseArgv, resolveDeployConfig, resolveHostingConfig } from '../src/config.js';
 
 test('parseArgv keeps deploy positionals and repeated custom variables', () => {
   const parsed = parseArgv([
@@ -72,5 +72,17 @@ test('resolveDeployConfig refuses to source title tokens from manifest files', a
   assert.equal(config.titleId, 'title-from-manifest');
   assert.equal(config.titleToken, undefined);
 
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('resolveHostingConfig does not invent an entry path', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'glitch-hosting-config-test-'));
+  const config = await resolveHostingConfig(parseArgv(['host', '--build', 'build-1']), {
+    GLITCH_TITLE_ID: 'title-1',
+    GLITCH_HOSTING_SITE_ID: 'site-1',
+    GLITCH_HOSTING_TOKEN: 'gl_host_secret',
+  }, root);
+
+  assert.equal(config.entryPoint, undefined);
   await fs.rm(root, { recursive: true, force: true });
 });

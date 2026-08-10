@@ -80,12 +80,21 @@ test('host can publish an existing ready Node build without uploading a ZIP', as
 
   const result = await host({
     buildId: 'build-node', titleId: 'title-1', siteId: 'site-1', hostingToken: 'gl_host_secret',
-    apiUrl: 'https://api.test/api', versionString: '2.0.0', entryPoint: 'package.json', promote: true,
+    apiUrl: 'https://api.test/api', versionString: '2.0.0', entryPoint: 'tools/hosting/server.mjs', promote: true,
     pollIntervalMs: 1, pollTimeoutMs: 100,
   }, { client, logger: { info: () => {} } });
 
   assert.equal(result.release.status, 'active');
   assert.deepEqual(created[0], {
-    version: '2.0.0', source_type: 'game_build', game_build_id: 'build-node', entry_point: 'package.json',
+    version: '2.0.0', source_type: 'game_build', game_build_id: 'build-node', entry_point: 'tools/hosting/server.mjs',
   });
+});
+
+test('host stops before upload when the finished artifact entry was not proven', async () => {
+  let called = false;
+  await assert.rejects(() => host({
+    buildId: 'build-node', titleId: 'title-1', siteId: 'site-1', hostingToken: 'gl_host_secret',
+    apiUrl: 'https://api.test/api', versionString: '2.0.0', promote: true,
+  }, { client: { createRelease: async () => { called = true; } } }), /Missing proven entry path/);
+  assert.equal(called, false);
 });

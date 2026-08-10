@@ -71,3 +71,21 @@ test('validateDeploymentConfig requires pixel streaming launcher extensions', as
 
   await fs.rm(root, { recursive: true, force: true });
 });
+
+test('validateDeploymentConfig rejects package.json as a guessed production entry', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'glitch-node-entry-test-'));
+  await fs.writeFile(path.join(root, 'package.json'), '{}');
+
+  await assert.rejects(() => validateDeploymentConfig({
+    sourcePath: root,
+    titleId: 'title-1',
+    titleToken: 'token-1',
+    versionString: '1.0.0',
+    entryPoint: 'package.json',
+    buildType: 'production',
+    deploymentType: 'node',
+    customVariables: {},
+  }), /package\.json is project metadata/);
+
+  await fs.rm(root, { recursive: true, force: true });
+});

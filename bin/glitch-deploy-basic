@@ -499,6 +499,8 @@ validate_common_config() {
   version_length=$(printf '%s' "$VERSION_STRING" | wc -c | tr -d ' ')
   [ "$version_length" -le 20 ] || die "Version must be 20 characters or fewer."
 
+  [ -n "$ENTRY_POINT" ] || die "Missing proven entry path. Inspect and test the finished artifact, then pass --entry <path>."
+  [ "$ENTRY_POINT" != "package.json" ] || die "package.json is metadata, not a production entry. Pass the real browser bootstrap, executable server module, launcher, or verified container entry."
   safe_relative_path "$ENTRY_POINT" "entry_point"
 }
 
@@ -528,6 +530,7 @@ validate_source() {
     node)
       context="."
       [ -f "$SOURCE/$context/package.json" ] || die "Node deployments need package.json in the build context."
+      [ -f "$SOURCE/$ENTRY_POINT" ] || die "The executable Node/server entry was not found in the finished artifact: $ENTRY_POINT"
       ;;
   esac
 }
@@ -775,7 +778,6 @@ command_deploy() {
   [ -n "$BUILD_TYPE" ] || BUILD_TYPE=$(read_manifest_value build_type)
   [ -n "$UE_VERSION" ] || UE_VERSION=$(read_manifest_value ue_version)
 
-  [ -n "$ENTRY_POINT" ] || ENTRY_POINT="index.html"
   [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE="iframe"
   [ -n "$VERSION_STRING" ] || VERSION_STRING=$(date '+%Y%m%d%H%M')
 
@@ -885,14 +887,14 @@ main() {
       resolve_api_url
       [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE="iframe"
       [ -n "$VERSION_STRING" ] || VERSION_STRING="0"
-      [ -n "$ENTRY_POINT" ] || ENTRY_POINT="index.html"
+      [ -n "$ENTRY_POINT" ] || ENTRY_POINT="not-used"
       command_validate_token
       ;;
     status)
       resolve_api_url
       [ -n "$DEPLOYMENT_TYPE" ] || DEPLOYMENT_TYPE="iframe"
       [ -n "$VERSION_STRING" ] || VERSION_STRING="0"
-      [ -n "$ENTRY_POINT" ] || ENTRY_POINT="index.html"
+      [ -n "$ENTRY_POINT" ] || ENTRY_POINT="not-used"
       command_status
       ;;
     deploy) command_deploy ;;

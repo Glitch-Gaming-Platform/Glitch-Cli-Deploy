@@ -7,8 +7,8 @@ import { formatBytes } from './format.js';
 import { assertSafeRelativePath } from './validate.js';
 
 export async function host(config, deps = {}) {
-  assertHostingConfig(config, { source: !config.buildId });
-  assertSafeRelativePath(config.entryPoint || 'index.html', 'entry_point');
+  assertHostingConfig(config, { source: !config.buildId, entry: true });
+  assertSafeRelativePath(config.entryPoint, 'entry_point');
   const logger = deps.logger || console;
   const client = deps.client || new HostingClient({ apiUrl: config.apiUrl, token: config.hostingToken, fetchImpl: deps.fetch });
 
@@ -20,7 +20,7 @@ export async function host(config, deps = {}) {
       version: config.versionString,
       source_type: 'game_build',
       game_build_id: config.buildId,
-      entry_point: config.entryPoint || 'index.html',
+      entry_point: config.entryPoint,
     }));
     logger.info(`Website release queued from existing game build: ${release.id || '(release id unavailable)'}`);
     const ready = await waitForRelease(client, config, release.id, logger);
@@ -54,7 +54,7 @@ export async function host(config, deps = {}) {
       version: config.versionString,
       source_type: 'cli',
       blob_path: signed.blob_path,
-      entry_point: config.entryPoint || 'index.html',
+      entry_point: config.entryPoint,
     }));
     logger.info(`Website release queued: ${release.id || '(release id unavailable)'}`);
 
@@ -109,6 +109,9 @@ function assertHostingConfig(config, options = {}) {
   if (options.site !== false && !config.siteId) throw new CliError('Missing hosting site id. Run glitch link or pass --site.');
   if (!config.hostingToken) throw new CliError('Missing hosting token. Run glitch login or set GLITCH_HOSTING_TOKEN.');
   if (options.source && !config.sourcePath) throw new CliError('Usage: glitch host <folder-or-zip> --site <hosting-site-id>, or pass --build <ready-game-build-id>.');
+  if (options.entry && !config.entryPoint) {
+    throw new CliError('Missing proven entry path. Inspect the finished artifact, run the exact production entry, then pass --entry <path>. Glitch will not guess index.html or package.json.');
+  }
 }
 
 function unwrap(response) {

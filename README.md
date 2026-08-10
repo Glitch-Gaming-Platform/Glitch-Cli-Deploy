@@ -14,23 +14,23 @@ npm install -g glitch-cli-deploy
 glitch login --token "$GLITCH_HOSTING_TOKEN"
 ```
 
-Link the current project once. The link file contains only the title and hosting site IDs; it never stores the token:
+Build first, inspect the finished artifact, and prove the actual production entry. For a static build, use `index.html` only when that exact file is the real bootstrap. For a server build, use the executable module that binds `PORT`; never use `package.json` as a guessed entry. Then link the project. The link file contains only non-secret IDs and the proven entry path:
 
 ```bash
-glitch link --title "your-title-id" --site "your-hosting-site-id"
+glitch link --title "your-title-id" --site "your-hosting-site-id" --entry "dist/index.html"
 ```
 
 First check the game's **Deploy Game** page. If a compatible ready build already exists, reuse it without uploading the same files again:
 
 ```bash
-glitch host --build "ready-game-build-id" --version 1.0.0
+glitch host --build "ready-game-build-id" --version 1.0.0 --entry "dist/index.html"
 ```
 
 Only when the hosted website differs or no compatible build exists, build the game and publish its web folder:
 
 ```bash
 npm run build
-glitch host ./dist --version 1.0.0
+glitch host ./dist --version 1.0.0 --entry "index.html"
 ```
 
 The same command accepts a prebuilt ZIP. By default it waits for release processing and publishes the release. Use `--no-promote` when the release should be prepared without going live.
@@ -38,7 +38,7 @@ The same command accepts a prebuilt ZIP. By default it waits for release process
 For a server-rendered or Node game site, use a ready Node build from Glitch's existing build system:
 
 ```bash
-glitch host --build "ready-node-build-id" --version 1.0.0
+glitch host --build "ready-node-build-id" --version 1.0.0 --entry "tools/hosting/server.mjs"
 ```
 
 ```bash
@@ -380,14 +380,14 @@ Node/container deployment:
 ```bash
 glitch-deploy deploy ./server-build \
   --version 1.0.0 \
-  --entry package.json \
+  --entry tools/hosting/server.mjs \
   --type node \
   --var dockerfile=Dockerfile \
   --var build_context=.
 
 ./glitch-deploy-basic deploy ./server-build \
   --version 1.0.0 \
-  --entry package.json \
+  --entry tools/hosting/server.mjs \
   --type node \
   --var dockerfile=Dockerfile \
   --var build_context=.
@@ -414,9 +414,9 @@ glitch-deploy deploy ./native-stream \
 ## Artifact Rules
 
 - ZIP contents must contain the game files at the root, not an extra parent folder.
-- Static web/WASM deployments need `index.html` or the path passed with `--entry`.
+- Every deployment needs a proven `--entry` path inside the finished artifact. `index.html` is valid only when it exists there and is the real browser bootstrap.
 - Pixel Streaming deployments need a root `.sh` or `.exe` launcher.
-- Node deployments need `package.json` in the build context.
+- Node deployments need `package.json` in the build context for metadata plus a separate executable server entry that binds `PORT`. `package.json` itself is rejected as the entry.
 - `--version` must be 20 characters or fewer because the backend stores it as `version_string`.
 - Do not include secrets in `glitch.deploy.json`; use environment variables or CI secrets.
 

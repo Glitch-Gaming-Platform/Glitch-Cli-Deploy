@@ -44,6 +44,12 @@ export async function validateDeploymentConfig(config) {
     throw new CliError('version_string must be present and 20 characters or fewer.');
   }
 
+  if (!config.entryPoint) {
+    throw new CliError('Missing proven entry path. Inspect the finished build or ZIP, run that exact entry in production-like conditions, then pass --entry <path>.');
+  }
+  if (String(config.entryPoint).replace(/^\.\//, '') === 'package.json') {
+    throw new CliError('package.json is project metadata, not a production entry. Pass the real browser bootstrap, executable server module, launcher, or verified container entry.');
+  }
   assertSafeRelativePath(config.entryPoint, 'entry_point');
 
   if (config.sourcePath) {
@@ -89,6 +95,7 @@ export async function validateSourceForDeployment(config) {
     const context = config.customVariables.build_context || config.customVariables.context || '.';
     assertSafeRelativePath(context, 'build_context');
     await assertFileExists(path.join(sourcePath, context), 'package.json', 'Node deployments need package.json in the build context.');
+    await assertFileExists(sourcePath, config.entryPoint, 'The executable Node/server entry was not found in the finished artifact.');
   }
 
   if (config.deploymentType === 'streamed_native' && config.customVariables.dockerfile) {

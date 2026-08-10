@@ -1,6 +1,6 @@
 {
   "name": "glitch-cli-deploy",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Deploy Glitch Store builds and Azure-hosted game websites.",
   "type": "module",
   "bin": {
@@ -22,6 +22,6 @@
   },
   "dependencies": {
     "archiver": "^7.0.1",
-    "glitch-javascript-sdk": "3.9.6"
+    "glitch-javascript-sdk": "3.10.6"
   }
 }

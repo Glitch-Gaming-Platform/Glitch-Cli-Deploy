@@ -52,7 +52,7 @@ export async function deploy(config, deps = {}) {
     const build = await client.confirmDeployment(config.titleId, {
       file_path: upload.filePath,
       version_string: config.versionString,
-      entry_point: config.entryPoint || 'index.html',
+      entry_point: config.entryPoint,
       build_type: config.buildType,
       deployment_type: config.deploymentType,
       custom_variables: config.customVariables,

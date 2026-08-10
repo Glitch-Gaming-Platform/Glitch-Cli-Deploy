@@ -66,11 +66,12 @@ export async function run(argv, deps = {}) {
     const env = deps.env || process.env;
     const titleId = parsed.options.title || env.GLITCH_TITLE_ID;
     const siteId = parsed.options.site || env.GLITCH_HOSTING_SITE_ID;
-    if (!titleId || !siteId) throw new CliError('Usage: glitch link --title <title-id> --site <hosting-site-id>');
+    const entryPoint = parsed.options.entry;
+    if (!titleId || !siteId || !entryPoint) throw new CliError('Usage: glitch link --title <title-id> --site <hosting-site-id> --entry <proven-entry-path>');
     const filePath = await saveProjectLink({
       title_id: titleId,
       site_id: siteId,
-      entry_point: parsed.options.entry || 'index.html',
+      entry_point: entryPoint,
       env: parsed.options.env || env.GLITCH_DEPLOY_ENV || 'production',
       ...(parsed.options.apiUrl ? { api_url: parsed.options.apiUrl } : {}),
     }, deps.cwd || process.cwd());
@@ -157,9 +158,9 @@ function helpText() {
 
 Usage:
   glitch login --token <gl_host_...>
-  glitch link --title <title-id> --site <hosting-site-id>
-  glitch host <folder-or-zip> [--version <version>] [--no-promote]
-  glitch host --build <ready-node-build-id> [--version <version>]
+  glitch link --title <title-id> --site <hosting-site-id> --entry <proven-entry-path>
+  glitch host <folder-or-zip> --entry <proven-entry-path> [--version <version>] [--no-promote]
+  glitch host --build <ready-node-build-id> --entry <proven-server-entry> [--version <version>]
   glitch releases
   glitch rollback <release-id>
   glitch usage
@@ -172,7 +173,7 @@ Deploy options:
   --env production|local          API preset. Defaults to production.
   --api-url <url>                 Override the API base URL.
   --version <version>             Build version, max 20 characters.
-  --entry <path>                  Entry point inside the ZIP. Defaults to index.html when present.
+  --entry <path>                  Proven entry inside the finished artifact. Hosting never guesses index.html or package.json.
   --type <type>                   iframe, wasm, node, streamed_native, or pixel_streaming.
   --build-type <type>             production, playtest, or demo. Defaults to production.
   --ue-version <version>          Optional Unreal Engine version for Pixel Streaming routing.

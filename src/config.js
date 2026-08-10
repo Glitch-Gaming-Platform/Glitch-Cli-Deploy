@@ -131,7 +131,7 @@ export async function resolveHostingConfig(parsed, env = process.env, cwd = proc
     siteId: parsed.options.site || parsed.options.siteId || env.GLITCH_HOSTING_SITE_ID || project.site_id,
     hostingToken: parsed.options.token || env.GLITCH_HOSTING_TOKEN || credentials.hosting_token,
     versionString: parsed.options.version || await readPackageVersion(sourcePath) || timestampVersion(),
-    entryPoint: parsed.options.entry || project.entry_point || 'index.html',
+    entryPoint: parsed.options.entry || project.entry_point,
     wait: parsed.options.wait === false ? false : true,
     promote: parsed.options.promote === false ? false : true,
     dryRun: parsed.options.dryRun === true || parsed.options.dryRun === 'true',
@@ -214,14 +214,14 @@ async function inferEntryPoint(sourcePath, customVariables) {
   }
 
   if (!sourcePath) {
-    return 'index.html';
+    return undefined;
   }
 
   const absolute = path.resolve(sourcePath);
   const stat = await fs.stat(absolute).catch(() => null);
 
   if (!stat?.isDirectory()) {
-    return 'index.html';
+    return undefined;
   }
 
   if (await exists(path.join(absolute, 'index.html'))) {
@@ -233,11 +233,7 @@ async function inferEntryPoint(sourcePath, customVariables) {
     return launchers[0];
   }
 
-  if (await exists(path.join(absolute, 'package.json'))) {
-    return 'package.json';
-  }
-
-  return 'index.html';
+  return undefined;
 }
 
 async function readPackageVersion(sourcePath) {
