@@ -77,6 +77,7 @@ export async function resolveDeployConfig(parsed, env = process.env) {
 
   return {
     sourcePath,
+    buildId: parsed.options.build || parsed.options.buildId,
     manifestPath,
     env: deployEnv,
     apiUrl,
@@ -88,7 +89,7 @@ export async function resolveDeployConfig(parsed, env = process.env) {
     deploymentType,
     ueVersion: parsed.options.ueVersion || manifest.ue_version,
     customVariables,
-    wait: parsed.options.wait === true || parsed.options.wait === 'true',
+    wait: parsed.options.wait === true || parsed.options.wait === 'true' || Boolean(parsed.options.build || parsed.options.buildId),
     dryRun: parsed.options.dryRun === true || parsed.options.dryRun === 'true',
     insecure: parsed.options.insecure === true || parsed.options.insecure === 'true' || env.GLITCH_DEPLOY_INSECURE === '1',
     pollIntervalMs: Number(parsed.options.pollIntervalMs || env.GLITCH_DEPLOY_POLL_INTERVAL_MS || 5000),

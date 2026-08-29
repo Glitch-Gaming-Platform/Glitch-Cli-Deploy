@@ -89,3 +89,34 @@ test('validateDeploymentConfig rejects package.json as a guessed production entr
 
   await fs.rm(root, { recursive: true, force: true });
 });
+
+test('validateDeploymentConfig requires an aligned production Node Docker contract', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'glitch-node-contract-test-'));
+  await fs.writeFile(path.join(root, 'package.json'), '{"scripts":{"start":"node server.js"}}');
+  await fs.writeFile(path.join(root, 'server.js'), 'server.listen(process.env.PORT, process.env.HOST)');
+
+  const base = {
+    sourcePath: root,
+    titleId: 'title-1',
+    titleToken: 'gl_deploy_secret',
+    versionString: '1.0.0',
+    entryPoint: 'server.js',
+    buildType: 'production',
+    deploymentType: 'node',
+  };
+
+  await assert.rejects(() => validateDeploymentConfig({ ...base, customVariables: {} }), /production Dockerfile/);
+
+  await fs.writeFile(path.join(root, 'Dockerfile'), 'FROM node:22-alpine\nEXPOSE 3000\nCMD ["node", "server.js"]\n');
+  await assert.rejects(() => validateDeploymentConfig({
+    ...base,
+    customVariables: { HOST: '0.0.0.0', PORT: '3001', target_port: '3000' },
+  }), /Node port mismatch/);
+
+  await validateDeploymentConfig({
+    ...base,
+    customVariables: { HOST: '0.0.0.0', PORT: '3000', target_port: '3000', dockerfile: 'Dockerfile', build_context: '.' },
+  });
+
+  await fs.rm(root, { recursive: true, force: true });
+});

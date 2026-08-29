@@ -94,14 +94,67 @@ export async function validateSourceForDeployment(config) {
   if (config.deploymentType === 'node') {
     const context = config.customVariables.build_context || config.customVariables.context || '.';
     assertSafeRelativePath(context, 'build_context');
-    await assertFileExists(path.join(sourcePath, context), 'package.json', 'Node deployments need package.json in the build context.');
+    const contextPath = path.join(sourcePath, context);
+    const dockerfile = config.customVariables.dockerfile
+      || config.customVariables.docker_file
+      || config.customVariables.dockerfile_path
+      || 'Dockerfile';
+    assertSafeRelativePath(dockerfile, 'dockerfile');
+    await assertFileExists(contextPath, 'package.json', 'Node deployments need package.json in the build context.');
+    await assertFileExists(contextPath, dockerfile, 'Node deployments need a production Dockerfile in the same build context as package.json.');
     await assertFileExists(sourcePath, config.entryPoint, 'The executable Node/server entry was not found in the finished artifact.');
+    await validateNodeContainerContract(contextPath, dockerfile, config.customVariables);
   }
 
   if (config.deploymentType === 'streamed_native' && config.customVariables.dockerfile) {
     assertSafeRelativePath(config.customVariables.dockerfile, 'custom_variables.dockerfile');
     await assertFileExists(sourcePath, config.customVariables.dockerfile, 'streamed_native dockerfile was not found.');
   }
+}
+
+async function validateNodeContainerContract(contextPath, dockerfile, customVariables) {
+  const host = deploymentValue(customVariables, ['HOST', 'host']);
+  if (host !== '0.0.0.0') {
+    throw new CliError('Node deployments must set custom_variables.HOST=0.0.0.0 so the container accepts public ingress.');
+  }
+
+  const appPort = parsePort(deploymentValue(customVariables, ['PORT', 'port']), 'custom_variables.PORT');
+  const targetPort = parsePort(deploymentValue(customVariables, ['target_port', 'TARGET_PORT']), 'custom_variables.target_port');
+  if (appPort === null || targetPort === null) {
+    throw new CliError('Node deployments must set both custom_variables.PORT and custom_variables.target_port to the same explicit port.');
+  }
+  if (appPort !== targetPort) {
+    throw new CliError(`Node port mismatch: PORT=${appPort} but target_port=${targetPort}. Use one explicit container port.`);
+  }
+
+  const contents = await fs.readFile(path.join(contextPath, dockerfile), 'utf8');
+  const exposedPorts = [];
+  for (const match of contents.matchAll(/^EXPOSE\s+([^\r\n#]+)/gim)) {
+    for (const value of match[1].trim().split(/\s+/)) {
+      const portMatch = value.match(/^(\d+)(?:\/tcp)?$/i);
+      if (portMatch) exposedPorts.push(Number(portMatch[1]));
+    }
+  }
+  if (!exposedPorts.includes(targetPort)) {
+    throw new CliError(`Node Dockerfile must contain EXPOSE ${targetPort} to match PORT and target_port.`);
+  }
+}
+
+function deploymentValue(values, keys) {
+  for (const key of keys) {
+    if (values?.[key] !== undefined && values[key] !== null && String(values[key]).trim() !== '') {
+      return String(values[key]).trim();
+    }
+  }
+  return null;
+}
+
+function parsePort(value, label) {
+  if (value === null) return null;
+  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) {
+    throw new CliError(`${label} must be an integer from 1 to 65535.`);
+  }
+  return Number(value);
 }
 
 async function assertFileExists(root, relativePath, message) {

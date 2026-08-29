@@ -20,13 +20,21 @@ export async function listDeployments(config, deps = {}) {
 
 export async function deploy(config, deps = {}) {
   const logger = deps.logger || console;
-  await validateDeploymentConfig(config);
 
   if (config.insecure) {
     process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   }
 
   const client = deps.client || new DeploymentClient({ apiUrl: config.apiUrl, token: config.titleToken, fetchImpl: deps.fetch });
+
+  if (config.buildId) {
+    assertApiConfig(config);
+    logger.info(`Resuming deployment wait for build ${config.buildId}...`);
+    await client.listDeployments(config.titleId, { per_page: 1 });
+    return { build: await waitForBuild(client, config, config.buildId, logger), resumed: true };
+  }
+
+  await validateDeploymentConfig(config);
   logger.info(`Validating title token against ${config.apiUrl}...`);
   await client.listDeployments(config.titleId, { per_page: 1 });
 
@@ -82,17 +90,37 @@ export async function waitForBuild(client, config, buildId, logger = console) {
     const build = findBuild(deployments, buildId);
 
     if (build) {
-      logger.info(`Build ${buildId} status: ${build.status}`);
+      const stage = build.processing_stage ? ` (${humanizeStage(build.processing_stage)})` : '';
+      logger.info(`Build ${buildId} status: ${build.status}${stage}`);
 
-      if (['ready', 'failed', 'inactive'].includes(build.status)) {
+      if (build.status === 'ready') {
         return build;
+      }
+
+      if (build.status === 'failed') {
+        throw new CliError(formatBuildFailure(build, buildId));
+      }
+
+      if (build.status === 'inactive') {
+        throw new CliError(`Build ${buildId} is inactive, not processing or ready. Verify that this is the intended finished build before requesting an allowed activation transition.`);
       }
     }
 
     await delay(config.pollIntervalMs);
   }
 
-  throw new CliError(`Timed out waiting for build ${buildId}.`);
+  throw new CliError(`Timed out waiting for build ${buildId}. No duplicate upload or activation was attempted. Resume with glitch-deploy deploy --build ${buildId} using the same title and token.`);
+}
+
+export function formatBuildFailure(build, fallbackBuildId = 'unknown') {
+  const buildId = build?.id || fallbackBuildId;
+  const code = build?.error_code || 'deployment_failed';
+  const stage = build?.failure_stage || build?.failed_at_step || build?.processing_stage || 'unknown';
+  const retryable = build?.retryable === true ? 'yes' : build?.retryable === false ? 'no' : 'unknown';
+  const message = build?.error_message || build?.error_log || build?.error || build?.message || 'The deployment failed before it became publishable.';
+  const remediation = build?.remediation ? ` Next step: ${build.remediation}` : '';
+
+  return `Build ${buildId} failed. Code: ${code}. Stage: ${humanizeStage(stage)}. Retryable: ${retryable}. Message: ${message}.${remediation}`;
 }
 
 function findBuild(response, buildId) {
@@ -112,4 +140,10 @@ function assertApiConfig(config) {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function humanizeStage(stage) {
+  return String(stage || 'unknown')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }

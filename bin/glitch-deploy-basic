@@ -228,20 +228,33 @@ json_find_build_status() {
   build_id=$1
   json=$2
 
+  json_find_build_field "$build_id" status "$json"
+}
+
+json_find_build_field() {
+  build_id=$1
+  field=$2
+  json=$3
+
   if have jq; then
-    printf '%s' "$json" | jq -r --arg id "$build_id" '.data[]? | select(.id == $id) | .status // empty' | sed -n '1p'
+    printf '%s' "$json" | jq -r --arg id "$build_id" --arg field "$field" '.data[]? | select(.id == $id) | if has($field) and .[$field] != null then .[$field] else empty end' | sed -n '1p'
     return
   fi
 
   if have python3; then
-    JSON_BUILD_ID=$build_id JSON_TEXT=$json python3 - <<'PY'
+    JSON_BUILD_ID=$build_id JSON_FIELD=$field JSON_TEXT=$json python3 - <<'PY'
 import json
 import os
 try:
     wanted = os.environ["JSON_BUILD_ID"]
+    field = os.environ["JSON_FIELD"]
     for item in json.loads(os.environ.get("JSON_TEXT", "{}")).get("data", []):
         if item.get("id") == wanted:
-            print(item.get("status", ""))
+            value = item.get(field, "")
+            if isinstance(value, bool):
+                print("true" if value else "false")
+            elif value is not None:
+                print(value)
             break
 except Exception:
     print("")
@@ -702,7 +715,19 @@ wait_for_build() {
     if [ -n "$status" ]; then
       info "Build $build_id status: $status"
       case "$status" in
-        ready|failed|inactive) return ;;
+        ready) return ;;
+        failed)
+          error_code=$(json_find_build_field "$build_id" error_code "$response")
+          failure_stage=$(json_find_build_field "$build_id" failure_stage "$response")
+          retryable=$(json_find_build_field "$build_id" retryable "$response")
+          error_message=$(json_find_build_field "$build_id" error_message "$response")
+          [ -n "$error_message" ] || error_message=$(json_find_build_field "$build_id" error_log "$response")
+          remediation=$(json_find_build_field "$build_id" remediation "$response")
+          die "Build $build_id failed. Code: ${error_code:-deployment_failed}. Stage: ${failure_stage:-unknown}. Retryable: ${retryable:-unknown}. Message: ${error_message:-The deployment failed before it became publishable.} Next step: ${remediation:-Review the deployment details and correct the reported artifact or runtime issue.}"
+          ;;
+        inactive)
+          die "Build $build_id is inactive, not processing or ready. Verify the intended finished build before requesting activation."
+          ;;
       esac
     fi
 
@@ -710,7 +735,7 @@ wait_for_build() {
     elapsed=$((elapsed + POLL_INTERVAL))
   done
 
-  die "Timed out waiting for build $build_id."
+  die "Timed out waiting for build $build_id. No duplicate upload or activation was attempted. Resume the same build id with the full CLI or check status again."
 }
 
 command_doctor() {
@@ -761,7 +786,7 @@ command_status() {
   validate_common_config
   response=$(api_json GET "/titles/$TITLE_ID/deployments?per_page=10")
   if have jq; then
-    printf '%s' "$response" | jq -r '.data[]? | [.id, (.version // .version_string // ""), (.status // ""), (.deployment_type // "")] | @tsv'
+    printf '%s' "$response" | jq -r '.data[]? | [.id, (.version // .version_string // ""), (.status // ""), (.deployment_type // ""), (.processing_stage // .failure_stage // ""), (.error_code // ""), (.error_message // .error_log // ""), (.remediation // "")] | @tsv'
   else
     printf '%s\n' "$response"
   fi

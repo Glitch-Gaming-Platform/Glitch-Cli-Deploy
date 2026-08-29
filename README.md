@@ -200,6 +200,44 @@ The CLI will:
 6. Confirm deployment with the Glitch Backend.
 7. Print the queued build id and status.
 
+Deployment confirmation returns `processing`. That state is not publishable and
+must not be manually activated. Use `--wait` to poll the same build id until it
+becomes `ready`, `failed`, or `inactive`. If the terminal or CI runner is
+interrupted after the build id is known, resume without another upload:
+
+```bash
+glitch-deploy deploy --build "existing-build-id"
+```
+
+The resume form only lists and polls the existing build. It never uploads,
+confirms, or activates it.
+
+No developer-authored smoke-test suite is required. Glitch runs mandatory
+deployment-type acceptance gates that build variables cannot disable. The CLI
+prints the current `processing_stage`; when the backend reports failure it exits
+non-zero with the build id, `error_code`, `failure_stage`, retryability, sanitized
+message, and remediation. A local poll timeout does not mark the build failed or
+upload another copy—resume the same build id.
+
+### Aegis bridge ownership
+
+For any browser surface embedded in the Glitch Store, use the canonical bridge:
+
+```html
+<script src="https://api.glitch.fun/js/aegis-bridge.js" defer></script>
+```
+
+- `iframe` / `wasm`: Glitch injects it automatically when the exact entry is an HTML/HTM file. A non-HTML entry must add it manually to the actual browser page.
+- `node`: normal `server.js`, Next.js/SSR layouts, templates, and generated responses are not rewritten. Add the tag once to the shared HTML layout. Only a physical HTML/HTM entry in the uploaded build context is auto-patched.
+- `pixel_streaming`: discovered standard `player.html`/`player.htm` pages are patched automatically. Custom frontend filenames must add the tag themselves.
+- `streamed_native`: add the tag to `vnc.html` or the actual noVNC/custom browser frontend inside the image.
+- Generic Hosting container images are not rewritten. Add the bridge to the application layout only when that browser surface will also run inside the Store.
+
+Do not copy the bridge into the repository, put secrets in `window.AEGIS_CONFIG`,
+or replace real player-input reporting with timers or passive heartbeats. If CSP
+is enabled, allow `https://api.glitch.fun` in `script-src`. Verify the final
+served page loads `aegis-bridge.js` exactly once.
+
 Wait for the deployment job to finish:
 
 ```bash
@@ -383,14 +421,20 @@ glitch-deploy deploy ./server-build \
   --entry tools/hosting/server.mjs \
   --type node \
   --var dockerfile=Dockerfile \
-  --var build_context=.
+  --var build_context=. \
+  --var HOST=0.0.0.0 \
+  --var PORT=3000 \
+  --var target_port=3000
 
 ./glitch-deploy-basic deploy ./server-build \
   --version 1.0.0 \
   --entry tools/hosting/server.mjs \
   --type node \
   --var dockerfile=Dockerfile \
-  --var build_context=.
+  --var build_context=. \
+  --var HOST=0.0.0.0 \
+  --var PORT=3000 \
+  --var target_port=3000
 ```
 
 Streamed native deployment:
@@ -416,7 +460,8 @@ glitch-deploy deploy ./native-stream \
 - ZIP contents must contain the game files at the root, not an extra parent folder.
 - Every deployment needs a proven `--entry` path inside the finished artifact. `index.html` is valid only when it exists there and is the real browser bootstrap.
 - Pixel Streaming deployments need a root `.sh` or `.exe` launcher.
-- Node deployments need `package.json` in the build context for metadata plus a separate executable server entry that binds `PORT`. `package.json` itself is rejected as the entry.
+- Node deployments need `package.json`, a separate executable production entry, and a production `Dockerfile` in the same build context. Put `Dockerfile` at the ZIP root by default. `package.json` itself is rejected as the entry.
+- Node applications must bind `HOST=0.0.0.0`. The CLI requires explicit matching `PORT` and `target_port` values and requires the Dockerfile to `EXPOSE` that same port. The standard contract is port 3000.
 - `--version` must be 20 characters or fewer because the backend stores it as `version_string`.
 - Do not include secrets in `glitch.deploy.json`; use environment variables or CI secrets.
 

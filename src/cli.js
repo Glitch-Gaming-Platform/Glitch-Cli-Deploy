@@ -1,4 +1,4 @@
-import { deploy, listDeployments, validateToken } from './deploy.js';
+import { deploy, formatBuildFailure, listDeployments, validateToken } from './deploy.js';
 import { CliError } from './errors.js';
 import { formatBytes } from './format.js';
 import { host, listReleases, rollback, usage } from './hosting.js';
@@ -20,8 +20,8 @@ export async function run(argv, deps = {}) {
   }
 
   if (parsed.command === 'deploy') {
-    if (!parsed.positionals[0] && !parsed.options.source) {
-      throw new CliError('Usage: glitch-deploy deploy <folder-or-zip> --title <title-id> --token <title-token>');
+    if (!parsed.positionals[0] && !parsed.options.source && !parsed.options.build && !parsed.options.buildId) {
+      throw new CliError('Usage: glitch-deploy deploy <folder-or-zip> --title <title-id> --token <title-token>, or deploy --build <existing-build-id> to resume waiting.');
     }
 
     const config = await resolveDeployConfig(parsed, deps.env || process.env);
@@ -145,6 +145,12 @@ export async function run(argv, deps = {}) {
 
     for (const item of items) {
       logger.info(`${item.id} ${item.version || item.version_string || ''} ${item.status || ''} ${item.deployment_type || ''}`.trim());
+      if (item.status === 'processing' && item.processing_stage) {
+        logger.info(`  Stage: ${String(item.processing_stage).replace(/[_-]+/g, ' ')}`);
+      }
+      if (item.status === 'failed') {
+        logger.info(`  ${formatBuildFailure(item)}`);
+      }
     }
 
     return response;
@@ -166,6 +172,7 @@ Usage:
   glitch usage
   glitch open
   glitch-deploy deploy <folder-or-zip> --title <title-id> --token <deploy-title-token> [options]
+  glitch-deploy deploy --build <existing-build-id> --title <title-id> --token <deploy-title-token>
   glitch-deploy validate-token --title <title-id> --token <deploy-title-token>
   glitch-deploy status --title <title-id> --token <deploy-title-token>
 
@@ -174,13 +181,14 @@ Deploy options:
   --api-url <url>                 Override the API base URL.
   --version <version>             Build version, max 20 characters.
   --entry <path>                  Proven entry inside the finished artifact. Hosting never guesses index.html or package.json.
+  --build <build-id>              Resume polling an existing processing build; does not upload or activate it.
   --type <type>                   iframe, wasm, node, streamed_native, or pixel_streaming.
   --build-type <type>             production, playtest, or demo. Defaults to production.
   --ue-version <version>          Optional Unreal Engine version for Pixel Streaming routing.
   --var KEY=VALUE                 Add a custom variable. Can be repeated.
   --custom-json '{"key":"value"}' Add custom variables as JSON.
   --manifest <path>               Read glitch.deploy.json from an explicit path.
-  --wait                          Poll until the build is ready, failed, or inactive.
+  --wait                          Poll until ready; failed/inactive builds exit with actionable diagnostics.
   --dry-run                       Validate and archive locally without uploading.
   --insecure                      Allow local self-signed TLS certificates.
 

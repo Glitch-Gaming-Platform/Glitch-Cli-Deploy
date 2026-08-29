@@ -267,6 +267,45 @@ test('basic shell rejects non-zip file sources and too-long versions', async () 
   await fs.rm(temp, { recursive: true, force: true });
 });
 
+test('basic shell wait reports actionable backend deployment failures', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'glitch-basic-failure-'));
+  const fakeBin = path.join(temp, 'bin');
+  const zipFile = path.join(temp, 'build.zip');
+
+  await fs.mkdir(fakeBin);
+  await fs.writeFile(zipFile, 'zip');
+  await writeFakeCurl(fakeBin);
+
+  await assert.rejects(() => runBasic([
+    'deploy',
+    zipFile,
+    '--api-url',
+    'https://api.test/api',
+    '--title',
+    'title-1',
+    '--token',
+    'gl_deploy_secret',
+    '--version',
+    '1.0.0',
+    '--entry',
+    'index.html',
+    '--type',
+    'iframe',
+    '--wait',
+  ], {
+    PATH: `${fakeBin}:${process.env.PATH}`,
+    FAKE_CURL_BUILD_STATUS: 'failed',
+  }), (error) => {
+    assert.match(error.stderr, /Build build-1 failed/);
+    assert.match(error.stderr, /Code: invalid_artifact/);
+    assert.match(error.stderr, /Stage: validating_artifact/);
+    assert.match(error.stderr, /Next step: Add the production Dockerfile/);
+    return true;
+  });
+
+  await fs.rm(temp, { recursive: true, force: true });
+});
+
 async function runBasic(args, env = {}) {
   return execFileAsync('/bin/sh', [script, ...args], {
     cwd: root,
@@ -333,6 +372,13 @@ case "$method $url" in
     ;;
   "POST "*"/deployments/confirm")
     body='{"id":"build-1","status":"processing"}'
+    ;;
+  "GET "*"/deployments?per_page=50")
+    if [ "$FAKE_CURL_BUILD_STATUS" = "failed" ]; then
+      body='{"data":[{"id":"build-1","status":"failed","error_code":"invalid_artifact","failure_stage":"validating_artifact","retryable":false,"error_message":"The root Dockerfile is missing.","remediation":"Add the production Dockerfile and upload a new build."}]}'
+    else
+      body='{"data":[{"id":"build-1","status":"ready"}]}'
+    fi
     ;;
   *)
     body='{"error":"unexpected fake curl request"}'
