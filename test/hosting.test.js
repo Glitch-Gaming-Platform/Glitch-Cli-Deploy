@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { host, rollback, waitForRelease } from '../src/hosting.js';
+import { HostingClient } from '../src/client.js';
 
 test('host uploads to the signed Azure URL and promotes the ready release', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'glitch-hosting-test-'));
@@ -97,4 +98,32 @@ test('host stops before upload when the finished artifact entry was not proven',
     apiUrl: 'https://api.test/api', versionString: '2.0.0', promote: true,
   }, { client: { createRelease: async () => { called = true; } } }), /Missing proven entry path/);
   assert.equal(called, false);
+});
+
+
+test('all hosting sites get actionable, secret-free Azure signature diagnostics', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'glitch-hosting-sas-test-'));
+  const archive = path.join(root, 'build.zip');
+  await fs.writeFile(archive, Buffer.from('archive'));
+  try {
+    const client = new HostingClient({
+      apiUrl: 'https://api.test/api',
+      token: 'gl_host_test',
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        text: async () => '<Error><Code>AuthenticationFailed</Code><AuthenticationErrorDetail>Signature did not match.</AuthenticationErrorDetail></Error>',
+      }),
+    });
+    await assert.rejects(
+      () => client.putFile('https://storage.test/incoming/demo.zip?sig=SENSITIVE', archive, {
+        'x-ms-blob-type': 'BlockBlob',
+      }),
+      (error) => error.code === 'HOSTING_SAS_AUTHENTICATION_FAILED'
+        && error.message.includes('do not retry')
+        && !error.message.includes('SENSITIVE'),
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

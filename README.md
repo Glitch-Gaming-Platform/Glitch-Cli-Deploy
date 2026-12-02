@@ -52,6 +52,30 @@ glitch open
 
 Hosting credentials are saved with owner-only file permissions under the operating system's user configuration directory. For CI, skip `glitch login` and set `GLITCH_HOSTING_TOKEN`, `GLITCH_TITLE_ID`, and `GLITCH_HOSTING_SITE_ID` as protected secrets.
 
+## Standalone Static Websites And Marketing Pages
+
+For any title, the independently hosted static site does **not** have to be a
+Store game build. For a marketing page, documentation, pre-order site, or other
+standalone static web folder, use `glitch host ./folder --entry index.html`
+with `GLITCH_HOSTING_TOKEN`, `GLITCH_TITLE_ID`, and `GLITCH_HOSTING_SITE_ID`.
+This goes directly through the Hosting upload/release API and does **not** use
+`glitch-deploy deploy` or a Store distribution token.
+
+After publication, check the HTTPS response, page content, and the
+`X-Glitch-Hosting-Site` and `X-Glitch-Hosting-Release` headers against the
+expected identifiers. `ready` alone is not proof that a release is live.
+
+If Azure rejects a signed upload with HTTP 403 `AuthenticationFailed`, stop:
+this indicates a Hosting storage key/signing configuration problem, not an
+invalid game archive. Do not disable TLS verification, embed any storage keys,
+or repeatedly submit identical archives. Have the platform operator verify
+the shared Hosting SAS signer and Azure storage account key, then retry once
+it is corrected. The same remediation applies to all game websites.
+
+The consolidated Azure Docker VM migration for existing game servers is an
+operator-managed deployment path, distinct from the creator-facing static
+Hosting and Store distribution workflows.
+
 ## Store Build Deployment
 
 This repository provides two ways to upload a game build directly to the Glitch Backend without going through the Glitch Frontend.

@@ -133,9 +133,22 @@ export class HostingClient {
     });
 
     if (!response.ok) {
+      const errorBody = await safeText(response);
+      // Azure can reject a server-issued SAS when the configured storage key
+      // was rotated or the signature was constructed incorrectly. A second
+      // upload with unchanged credentials is not a repair and risks duplicate
+      // Hosting releases, so report an operator-actionable, secret-free error.
+      if (response.status === 403 && /AuthenticationFailed|Signature did not match/i.test(errorBody)) {
+        throw new ApiError(
+          'Glitch Hosting signed-upload authentication failed (Azure HTTP 403). '+
+          'Ask the Glitch operator to verify the hosting storage account/key and SAS signer; '+
+          'do not retry the unchanged upload until the platform issue is resolved.',
+          { status: response.status, code: 'HOSTING_SAS_AUTHENTICATION_FAILED' },
+        );
+      }
       throw new ApiError(`Secure build upload failed with HTTP ${response.status}.`, {
         status: response.status,
-        data: await safeText(response),
+        data: errorBody,
       });
     }
 
